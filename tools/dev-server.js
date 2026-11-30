@@ -93,7 +93,7 @@ script.setup();
   const sh = [...gas.state.spreadsheets.values()][0].getSheetByName("Skills");
   const now = Date.now(), iso = t => new Date(t).toISOString();
   const row = (rep, id, daysAgo, self, coach, focus) => [rep, id, iso(now - daysAgo * DAY), iso(now - (daysAgo - 7) * DAY), "Fall 2026",
-    JSON.stringify(self), JSON.stringify(coach), JSON.stringify(focus), iso(now - (daysAgo - 1) * DAY), rep === "r01" ? "Arri McDonald" : "rep"];
+    JSON.stringify(self), JSON.stringify(coach), JSON.stringify(focus), iso(now - (daysAgo - 1) * DAY), rep === "r01" ? "Quinn Ardent" : "rep"];
   const A = "demos.selling-ultimates.", B = "demos.handling-objections.";
   const rows = [
     row("r01", "vOLD", 35, {[A + "selling-ultimates"]:3, [A + "creating-needs"]:4, [A + "closing"]:2, [B + "spouse"]:3}, {}, []),

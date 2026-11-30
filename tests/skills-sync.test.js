@@ -88,7 +88,7 @@ const cases = [
     at("2026-09-09T17:00:00.000Z");
     save("r01", {self:{b:8}, newVersionId:"v2"});
     at("2026-10-06T19:30:00.000Z");
-    const j = save("r01", {versionId:"v1", self:{a:3, b:null}, by:"Arri McDonald"});
+    const j = save("r01", {versionId:"v1", self:{a:3, b:null}, by:"Quinn Ardent"});
     assert.strictEqual(j.ok, true);
     assert.strictEqual(j.opened, false);
     assert.strictEqual(j.edited, true);
@@ -97,7 +97,7 @@ const cases = [
     assert.strictEqual(j.version.CreatedAt, "2026-09-01T17:00:00.000Z");            // its dates don't move
     assert.strictEqual(j.version.ClosesAt, "2026-09-08T17:00:00.000Z");
     assert.strictEqual(j.version.UpdatedAt, "2026-10-06T19:30:00.000Z");            // after ClosesAt = "edited"
-    assert.strictEqual(j.version.UpdatedBy, "Arri McDonald");
+    assert.strictEqual(j.version.UpdatedBy, "Quinn Ardent");
     const all = versions("r01");
     assert.strictEqual(all.length, 2);                                               // no third version
     assert.deepStrictEqual(all.find(v => v.VersionID === "v2").Self, {a:5, b:8});   // later boards keep what they carried
