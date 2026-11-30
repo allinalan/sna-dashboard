@@ -3,27 +3,31 @@
 // in-memory fakes: the weekly versions, the patch merge, correcting a version
 // in place (2026-10-06), the read-back every save answers with, and who may
 // read or write what: coach key, signed rep links, coach-only fields (2026-11-30).
+// The link rules themselves (versions, expiry, rotation, attempt limits) are
+// tests/sna-auth.test.js; here they are checked where this script uses them.
 "use strict";
 const assert = require("assert");
 const crypto = require("crypto");
 const path = require("path");
-const {makeGas, loadGs} = require("./gas-fakes.js");
+const {makeGas, loadGs, addRegistry, repToken} = require("./gas-fakes.js");
 
 const GS = path.join(__dirname, "..", "SNA-Skills-Sync.gs");
 const DAY = 86400000;
 /* synthetic secrets: the real ones live only in the script's Script Properties */
 const COACH = "test-coach-key-not-real";
-const SECRET = "test-rep-link-secret-0123456789abcdef";
-/* the link signature, computed here independently of the script:
-   HMAC-SHA256(secret, "rep:"+id) → base64url → first 32 characters */
-const sig = (id, secret) => crypto.createHmac("sha256", secret || SECRET).update("rep:" + id).digest("base64")
-  .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "").slice(0, 32);
-const repAuth = id => ({rep:id, k:sig(id)});
+const SECRET = "test-rep-link-secret-0123456789abcdefghijklmnop";
+/* the clock every token below is minted against: boot()'s default day */
+const BOOT = "2026-09-01T17:00:00.000Z";
+const DAY0 = Math.floor(Date.parse(BOOT) / DAY);
+/* a personal link token (SNA auth v2): v.e.sig, computed here independently of the script */
+const tok = (id, v, e, secret) => repToken(secret || SECRET, id, v || 1, e || DAY0 + 120);
+const repAuth = id => ({rep:id, k:tok(id)});
 
 /* a fresh script on a fresh sheet, with the clock at `now` */
-function boot(now, props){
-  const gas = makeGas({now: now || "2026-09-01T17:00:00.000Z",
+function boot(now, props, registry){
+  const gas = makeGas({now: now || BOOT,
                        props: props || {COACH_KEY:COACH, REP_LINK_SECRET:SECRET}});
+  if(registry !== false) addRegistry(gas, registry || []);
   const api = loadGs(GS, gas.globals);
   api.setup();
   const at = iso => { gas.state.now = iso; };
@@ -38,9 +42,9 @@ function boot(now, props){
 const cases = [
   ["every reply says what this deployment can do", () => {
     const {api, save, read} = boot();
-    assert.strictEqual(api.get().api, 3);
-    assert.strictEqual(read().api, 3);
-    assert.strictEqual(save("r01", {self:{a:5}}).api, 3);
+    assert.strictEqual(api.get().api, 4);
+    assert.strictEqual(read().api, 4);
+    assert.strictEqual(save("r01", {self:{a:5}}).api, 4);
   }],
 
   ["the first rating opens a version that closes a week later", () => {
@@ -164,7 +168,7 @@ const cases = [
   ["ratings survive the sheet: maps are stored as plain text, never as numbers", () => {
     const {gas, save, versions} = boot();
     save("r01", {self:{a:5}, focus:["a"], newVersionId:"v1"});
-    const sh = [...gas.state.spreadsheets.values()][0].getSheetByName("Skills");
+    const sh = [...gas.state.spreadsheets.values()].map(ss => ss.getSheetByName("Skills")).find(Boolean);
     assert.strictEqual(sh.getRange(2, 6).getValue(), '{"a":5}');
     assert.deepStrictEqual(versions("r01")[0].Focus, ["a"]);
   }],
@@ -272,17 +276,37 @@ const cases = [
     assert.strictEqual(versions("r02").length, 0);
   }],
 
-  ["another rep's signature, a tampered one, a short one or none at all is refused", () => {
+  ["another rep's token, a tampered one, a short one or none at all is refused", () => {
     const {repSave, read, versions} = boot();
-    const good = sig("r01");
-    const flip = good.slice(0, 10) + (good[10] === "A" ? "B" : "A") + good.slice(11);
-    for(const auth of [{rep:"r01", k:sig("r02")}, {rep:"r01", k:flip}, {rep:"r01", k:good.slice(0, 22)},
+    const good = tok("r01"), s = good.split(".")[2];
+    const flip = good.slice(0, good.length - 5) + (s[s.length - 5] === "A" ? "B" : "A") + good.slice(good.length - 4);
+    for(const auth of [{rep:"r01", k:tok("r02")}, {rep:"r01", k:flip}, {rep:"r01", k:good.slice(0, 22)},
                        {rep:"r01", k:good + "x"}, {rep:"r01"}, {rep:"r01", k:""}, {rep:"R01", k:good},
-                       {rep:"r01", k:sig("r01", "some-other-secret-0123456789abcdef")}]){
+                       {rep:"r01", k:tok("r01", 1, DAY0 + 120, "some-other-secret-0123456789abcdefghijklmnop")},
+                       {rep:"r01", k:tok("r01", 2)}]){
       assert.strictEqual(repSave("r01", {self:{a:9}}, auth).error, "unauthorized", JSON.stringify(auth));
       assert.strictEqual(read(auth).error, "unauthorized");
     }
     assert.strictEqual(versions("r01").length, 0);
+  }],
+
+  ["every refusal says why in one word the page can act on, and nothing else", () => {
+    const {repSave, read, api} = boot();
+    assert.strictEqual(read({}).why, "no_credential");
+    assert.strictEqual(read({key:"not-the-coach-key-at-all"}).why, "coach_key_invalid");
+    assert.strictEqual(read({rep:"r01", k:"junk"}).why, "link_invalid");
+    assert.strictEqual(repSave("r02", {self:{a:9}}, repAuth("r01")).why, "not_your_record");
+    assert.strictEqual(api.post(Object.assign({action:"saveCatalog", catalog:[{k:"x"}]}, repAuth("r01"))).why, "coach_only");
+    const j = read({rep:"r01", k:"junk"});
+    assert.deepStrictEqual(Object.keys(j).sort(), ["api", "error", "ok", "why"]);
+  }],
+
+  ["an expired link is refused as expired; a replaced one as replaced", () => {
+    const {at, read} = boot(null, null, [["r05", 3]]);
+    assert.strictEqual(read({rep:"r05", k:tok("r05", 2)}).why, "link_replaced");
+    assert.strictEqual(read({rep:"r05", k:tok("r05", 3)}).ok, true);
+    at("2027-01-15T17:00:00.000Z");
+    assert.strictEqual(read({rep:"r05", k:tok("r05", 3)}).why, "link_expired");
   }],
 
   ["a rep can't write the Coach column, even on their own board", () => {
@@ -335,7 +359,7 @@ const cases = [
     assert.strictEqual(coach.versions.find(v => v.RepID === "r01").UpdatedBy, "rep");
   }],
 
-  ["repLinks is coach-only and hands out links whose k is the HMAC the script checks", () => {
+  ["repLinks is coach-only and hands out links whose token is the one the script checks", () => {
     const {api, save, read} = boot();
     save("r01", {self:{a:5}});
     save("r02", {self:{a:6}});
@@ -348,27 +372,36 @@ const cases = [
     assert.deepStrictEqual(j.links.map(l => l.repId), ["r07"]);
     assert.deepStrictEqual(j.skipped, ["bad id!", ""]);
     const l = j.links[0];
-    assert.strictEqual(l.k, sig("r07"));
-    assert.ok(l.k.length >= 22 && /^[A-Za-z0-9_-]+$/.test(l.k));
-    assert.strictEqual(l.url, "https://allinalan.github.io/sna-dashboard/?rep=r07&k=" + l.k);
+    assert.strictEqual(l.k, tok("r07"));
+    assert.strictEqual(l.url, "https://allinalan.github.io/sna-dashboard/?rep=r07#k=" + l.k);
+    assert.ok(!/[?&]k=/.test(l.url));                                    // the token is never in the query string
     assert.strictEqual(read({rep:"r07", k:l.k}).ok, true);
   }],
 
-  ["no REP_LINK_SECRET (or one too short): no rep is verified and no link is signed", () => {
-    for(const props of [{COACH_KEY:COACH}, {COACH_KEY:COACH, REP_LINK_SECRET:"short"}]){
-      const {api, repSave} = boot(null, props);
-      assert.strictEqual(repSave("r01", {self:{a:5}}, {rep:"r01", k:sig("r01", props.REP_LINK_SECRET || "")}).error, "unauthorized");
+  ["no REP_LINK_SECRET (or one too short), or no registry: no rep is verified and no link is minted", () => {
+    for(const [props, registry] of [[{COACH_KEY:COACH}, null], [{COACH_KEY:COACH, REP_LINK_SECRET:"short"}, null],
+                                    [{COACH_KEY:COACH, REP_LINK_SECRET:SECRET}, false]]){
+      const {api, repSave} = boot(null, props, registry);
+      assert.strictEqual(repSave("r01", {self:{a:5}}, {rep:"r01", k:tok("r01", 1, DAY0 + 120, props.REP_LINK_SECRET || "x")}).why, "not_configured");
       const j = api.post({key:COACH, action:"repLinks", repIds:["r01"]});
       assert.strictEqual(j.ok, false);
-      assert.ok(/REP_LINK_SECRET/.test(j.error));
+      assert.strictEqual(j.error, "not_configured");
+      assert.ok(/REP_LINK_SECRET|REP_LINK_REGISTRY_ID/.test(j.why));
     }
   }],
 
-  ["a revoked rep's link is refused even with a good signature", () => {
-    const {repSave, versions} = boot(null, {COACH_KEY:COACH, REP_LINK_SECRET:SECRET, REP_LINKS_REVOKED:"r09, R01"});
+  ["a revoked rep's link is refused even with a good signature, whatever the RepID's case in the registry", () => {
+    const {repSave, versions} = boot(null, null, [["r09", 1, "Y"], ["R01", 1, "Y"]]);
     assert.strictEqual(repSave("r01", {self:{a:5}}).error, "unauthorized");
     assert.strictEqual(repSave("r02", {self:{a:5}}).ok, true);
     assert.strictEqual(versions("r01").length, 0);
+  }],
+
+  ["a weak COACH_KEY is no coach key at all", () => {
+    const {api} = boot(null, {COACH_KEY:"sna2026", REP_LINK_SECRET:SECRET});
+    const j = api.post({key:"sna2026", action:"read"});
+    assert.strictEqual(j.error, "unauthorized");
+    assert.strictEqual(j.why, "not_configured");
   }],
 
   ["an unknown action or a body that isn't JSON is an error, not a crash", () => {
