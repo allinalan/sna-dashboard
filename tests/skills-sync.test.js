@@ -245,14 +245,14 @@ const cases = [
   ["a rep with their signed link saves their own board, and the answer has no coach fields", () => {
     const {repSave, save, versions} = boot();
     save("r01", {coach:{a:2}, newVersionId:"v1", by:"Coach Sample"});
-    const j = repSave("r01", {self:{a:7}, focus:["a"], by:"Avery Stone"});
+    const j = repSave("r01", {self:{a:7}, focus:["a"], by:"Quinn Ardent"});
     assert.strictEqual(j.ok, true);
     assert.deepStrictEqual(j.version.Self, {a:7});
     assert.deepStrictEqual(j.version.Focus, ["a"]);
     assert.strictEqual(j.version.Coach, undefined);
     assert.strictEqual(j.version.UpdatedBy, undefined);
     assert.deepStrictEqual(versions("r01")[0].Coach, {a:2});           // the coach's column is untouched
-    assert.strictEqual(versions("r01")[0].UpdatedBy, "Avery Stone");
+    assert.strictEqual(versions("r01")[0].UpdatedBy, "Quinn Ardent");
   }],
 
   ["a rep's link works without a body repId: the board is the one the link proves", () => {
