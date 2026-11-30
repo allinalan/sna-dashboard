@@ -46,19 +46,47 @@
  * again and THAT is what the page gets, so "Saved" on the board means the
  * sheet holds it, not that the script meant to write it.
  *
+ * WHO MAY DO WHAT IS DECIDED HERE, not by the page (2026-11-30). This file
+ * and the page are public, so nothing in them can be a secret. Two Script
+ * Properties hold the secrets (Project Settings ▸ Script properties):
+ *   COACH_KEY        the coach key: the same value the hub keeps in the
+ *                    coach's browser (and the Money script keeps as MONEY_KEY).
+ *   REP_LINK_SECRET  32+ random characters that sign every rep's personal
+ *                    link. The SAME value goes into the hub sync script, so
+ *                    one link works on both. Changing it voids every link.
+ *   REP_LINKS_REVOKED  (optional) comma-separated RepIDs whose links are
+ *                    refused even with a good signature.
+ * A coach sends the coach key in the POST body. A rep's link is
+ * ?rep=<RepID>&k=<sig>, where sig = HMAC-SHA256(REP_LINK_SECRET, "rep:"+RepID)
+ * in base64url, first 32 characters; the page sends rep and k in the POST
+ * body. A rep may only write their own board, never the Coach column, and
+ * never sees the Coach column or who last saved. Missing or wrong: the answer
+ * is {ok:false, error:"unauthorized"} and nothing is written. The old shared
+ * word is no longer read at all. GET serves the skill catalog and nothing
+ * else: that list is the same for everyone and is public by design.
+ *
  * If you ever change this file, you must Deploy ▸ Manage deployments ▸ edit ▸
  * New version, or the web app keeps serving the old code.
  */
 
-// Must match CONFIG.SKILLS_TOKEN in the dashboard's index.html.
-var TOKEN = 'sharpninja';
-
 // What this deployment can do, sent with every reply so the page never offers
 // something the deployed copy would get wrong. 2 = saveSkills takes versionId
-// (correct a version in place) and answers with the row as read back. A copy
-// from before 2026-10-06 sends no api at all, and the page hides the Edit
-// button until it sees a 2.
-var API = 2;
+// (correct a version in place) and answers with the row as read back. 3 =
+// reads are POST {action:'read'} with a coach key or a signed rep link, and
+// GET serves the catalog only. A copy from before 2026-10-06 sends no api at
+// all, and the page hides the Edit button until it sees a 2.
+var API = 3;
+
+var COACH_KEY_PROP = 'COACH_KEY';
+var REP_SECRET_PROP = 'REP_LINK_SECRET';
+var REP_REVOKED_PROP = 'REP_LINKS_REVOKED';
+var SIG_LEN = 32;            // base64url characters of the HMAC kept in a link (192 bits)
+var MIN_SECRET = 32;         // a shorter REP_LINK_SECRET signs and verifies nothing
+var REP_ID_RE = /^[A-Za-z0-9_.-]{1,40}$/;
+var DASHBOARD_URL = 'https://allinalan.github.io/sna-dashboard/';
+/* The only fields of a version a rep's page is ever sent. Coach (the coach's
+   ratings) and UpdatedBy (which can name the coach) stay with the coaches. */
+var REP_FIELDS = ['RepID', 'VersionID', 'CreatedAt', 'ClosesAt', 'Campaign', 'Self', 'Focus', 'UpdatedAt'];
 
 var PROP_SHEET = 'SKILLS_SHEET_ID';
 var TAB = 'Skills';
@@ -106,6 +134,10 @@ function setup() {
   Logger.log('Tabs "' + TAB + '" and "' + CAT_TAB + '" ready.');
   Logger.log('NEXT: Deploy > New deployment > Web app > Execute as Me, Access Anyone.');
   Logger.log('THEN: paste the /exec URL into CONFIG.SKILLS_URL in index.html.');
+  var props2 = PropertiesService.getScriptProperties();
+  if (!props2.getProperty(COACH_KEY_PROP) || !repSecret_())
+    Logger.log('AND: Project Settings > Script properties: set ' + COACH_KEY_PROP + ' and ' + REP_SECRET_PROP +
+               ' (32+ characters). Until both are set every read and write is refused.');
   return ss.getUrl();
 }
 
@@ -126,45 +158,157 @@ function catSheet_() {
 }
 
 /* ── read ───────────────────────────────────────────────────────────────
-   ?token=…            every version of everyone (the coaches' team board)
-   ?token=…&rep=r01    just that mentee (what a rep's own page asks for)
-   Both also get the catalog, which is shared. */
+   GET                          the catalog, for anyone (it is the same list
+                                for every mentee). No ratings, ever.
+   POST {action:'read', key}    every version of everyone (the team board)
+   POST {action:'read', rep, k} that mentee's own versions, coach fields
+                                taken out (what a rep's page asks for)
+   Both POST answers also carry the catalog. */
 function doGet(e) {
   try {
-    var p = (e && e.parameter) || {};
-    if ((p.token || '') !== TOKEN) return json_({ ok: false, error: 'bad token' });
-    var want = String(p.rep || '').trim().toLowerCase();
-    var rows = readAll_().filter(function (r) {
-      return !want || String(r.RepID).toLowerCase() === want;
-    });
     var cat = readCatalog_();
-    return json_({ ok: true, api: API, versions: rows, catalog: cat.catalog, catalogRev: cat.rev });
+    return json_({ ok: true, api: API, catalog: cat.catalog, catalogRev: cat.rev });
   } catch (err) {
-    return json_({ ok: false, error: String(err) });
+    return json_({ ok: false, api: API, error: String(err) });
   }
 }
 
-/* ── write ────────────────────────────────────────────────────────────── */
+/* ── write (and the signed reads) ───────────────────────────────────── */
 function doPost(e) {
+  var body;
+  try {
+    body = JSON.parse(e.postData.contents);
+    if (!body || typeof body !== 'object') throw new Error('body must be a JSON object');
+  } catch (err) {
+    return json_({ ok: false, api: API, error: String(err) });
+  }
+  var who;
+  try { who = caller_(body); } catch (err) { return json_({ ok: false, api: API, error: String(err) }); }
+
+  if (body.action === 'read') {
+    if (!who) return denied_('a coach key or a signed rep link is required');
+    try { return read_(who, body); } catch (err) { return json_({ ok: false, api: API, error: String(err) }); }
+  }
+  if (body.action === 'repLinks') {
+    if (!who || who.role !== 'coach') return denied_('coach key required');
+    try { return repLinks_(body); } catch (err) { return json_({ ok: false, api: API, error: String(err) }); }
+  }
+  if (body.action !== 'saveSkills' && body.action !== 'saveCatalog' && body.action !== 'seedCatalog')
+    return json_({ ok: false, api: API, error: 'unknown action' });
+  if (!who) return denied_('a coach key or a signed rep link is required');
+  if (body.action !== 'saveSkills' && who.role !== 'coach') return denied_('coach key required');
+  if (who.role === 'rep') {
+    if (body.repId !== undefined && body.repId !== null && String(body.repId).trim() !== who.repId)
+      return denied_('this link can only save its own board');
+    if (hasKeys_(body.coach)) return denied_('coach ratings are coach-only');
+  }
+
   var lock = LockService.getScriptLock();
   try {
     lock.waitLock(20000);
-    var body = JSON.parse(e.postData.contents);
-    if ((body.token || '') !== TOKEN) return json_({ ok: false, error: 'bad token' });
-
-    if (body.action === 'saveSkills')  return saveSkills_(body);
+    if (body.action === 'saveSkills')  return saveSkills_(body, who);
     if (body.action === 'saveCatalog') return saveCatalog_(body);
-    if (body.action === 'seedCatalog') return seedCatalog_(body);
-    return json_({ ok: false, error: 'unknown action' });
+    return seedCatalog_(body);
   } catch (err) {
-    return json_({ ok: false, error: String(err) });
+    return json_({ ok: false, api: API, error: String(err) });
   } finally {
     try { lock.releaseLock(); } catch (ignore) {}
   }
 }
 
-/* { token, action:'saveSkills', repId, self:{id:1..10|null}, coach:{…},
+function read_(who, body) {
+  var rows = readAll_();
+  if (who.role === 'rep') {
+    rows = rows.filter(function (r) { return String(r.RepID) === who.repId; }).map(repView_);
+  } else {
+    var want = String(body.repId || '').trim().toLowerCase();       // optional: one mentee
+    if (want) rows = rows.filter(function (r) { return String(r.RepID).toLowerCase() === want; });
+  }
+  var cat = readCatalog_();
+  return json_({ ok: true, api: API, role: who.role, versions: rows, catalog: cat.catalog, catalogRev: cat.rev });
+}
+
+/* { key, action:'repLinks', repIds?:[...] } → a signed personal link per rep,
+   for Alan or the hub to send. No repIds = every RepID with a row here. */
+function repLinks_(body) {
+  if (!repSecret_()) return json_({ ok: false, api: API, error: REP_SECRET_PROP + ' is not set in Script Properties (32+ characters)' });
+  var ids = (body.repIds instanceof Array) ? body.repIds : null;
+  if (!ids) {
+    var seen = {};
+    ids = [];
+    readAll_().forEach(function (r) { if (!seen[r.RepID]) { seen[r.RepID] = true; ids.push(r.RepID); } });
+  }
+  var links = [], skipped = [];
+  for (var i = 0; i < ids.length && i < 500; i++) {
+    var id = String(ids[i] == null ? '' : ids[i]).trim();
+    if (!REP_ID_RE.test(id)) { skipped.push(id.slice(0, 40)); continue; }
+    var k = repSig_(id);
+    links.push({ repId: id, k: k, url: DASHBOARD_URL + '?rep=' + encodeURIComponent(id) + '&k=' + k,
+                 revoked: revoked_(id) });
+  }
+  return json_({ ok: true, api: API, links: links, skipped: skipped });
+}
+
+/* ── who is calling ───────────────────────────────────────────────────── */
+function caller_(body) {
+  if (isCoach_(body)) return { role: 'coach' };
+  var rep = verifiedRep_(body);
+  return rep ? { role: 'rep', repId: rep } : null;
+}
+function isCoach_(body) {
+  var want = PropertiesService.getScriptProperties().getProperty(COACH_KEY_PROP) || '';
+  return want !== '' && typeof body.key === 'string' && body.key !== '' && sameText_(body.key, want);
+}
+/* the RepID a (rep, k) pair proves, or '' */
+function verifiedRep_(body) {
+  if (typeof body.rep !== 'string' || typeof body.k !== 'string') return '';
+  var id = body.rep.trim(), k = body.k.trim();
+  if (!REP_ID_RE.test(id) || k.length !== SIG_LEN || revoked_(id)) return '';
+  var want = repSig_(id);
+  return want && sameText_(k, want) ? id : '';
+}
+function repSecret_() {
+  var s = PropertiesService.getScriptProperties().getProperty(REP_SECRET_PROP) || '';
+  return s.length >= MIN_SECRET ? s : '';
+}
+function repSig_(repId) {
+  var secret = repSecret_();
+  if (!secret) return '';
+  var mac = Utilities.computeHmacSha256Signature('rep:' + repId, secret, Utilities.Charset.UTF_8);
+  return Utilities.base64EncodeWebSafe(mac).replace(/=+$/, '').slice(0, SIG_LEN);
+}
+function revoked_(repId) {
+  var list = String(PropertiesService.getScriptProperties().getProperty(REP_REVOKED_PROP) || '');
+  return list.split(',').some(function (x) { return x.trim() !== '' && x.trim().toLowerCase() === repId.toLowerCase(); });
+}
+/* compares two strings in time that doesn't depend on where they differ:
+   both are hashed first, so the loop always runs over 32 bytes */
+function sameText_(a, b) {
+  var x = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(a), Utilities.Charset.UTF_8);
+  var y = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(b), Utilities.Charset.UTF_8);
+  var diff = x.length ^ y.length;
+  for (var i = 0; i < x.length && i < y.length; i++) diff |= (x[i] ^ y[i]);
+  return diff === 0;
+}
+function denied_(why) { return json_({ ok: false, api: API, error: 'unauthorized', why: why }); }
+function hasKeys_(o) {
+  if (!o || typeof o !== 'object') return false;
+  for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) return true;
+  return false;
+}
+/* a version as a rep's page may see it: REP_FIELDS and nothing else */
+function repView_(v) {
+  var o = {};
+  for (var i = 0; i < REP_FIELDS.length; i++) if (v && v[REP_FIELDS[i]] !== undefined) o[REP_FIELDS[i]] = v[REP_FIELDS[i]];
+  return o;
+}
+
+/* { key | rep+k, action:'saveSkills', repId, self:{id:1..10|null}, coach:{…},
      focus:[id] | null, campaign, windowDays, by, versionId? }
+
+   A rep's save is on the RepID their link proves (doPost has already refused
+   a different repId or any coach rating), and the answer leaves out the coach
+   fields. A coach's save names any repId.
 
    versionId, when present, names the version to correct IN PLACE. It must be
    one of this mentee's, or the save is refused: a wrong id never falls through
@@ -177,8 +321,8 @@ function doPost(e) {
    coach's column, and neither can wipe a skill they didn't touch. A null value
    clears one. focus, when present, replaces the list outright — it is five
    items and the ORDER IS THE RANK, so it always travels whole. */
-function saveSkills_(body) {
-  var repId = String(body.repId || '').trim();
+function saveSkills_(body, who) {
+  var repId = who.role === 'rep' ? who.repId : String(body.repId || '').trim();
   if (!repId) return json_({ ok: false, error: 'repId is required' });
 
   var windowDays = Math.min(90, Math.max(1, Number(body.windowDays) || DEFAULT_WINDOW_DAYS));
@@ -225,7 +369,7 @@ function saveSkills_(body) {
     ver.Focus = body.focus.slice(0, 20).map(String);
 
   ver.UpdatedAt = now.toISOString();
-  ver.UpdatedBy = String(body.by || '');
+  ver.UpdatedBy = String(body.by || (who.role === 'rep' ? 'rep' : 'coach')).slice(0, 60);
 
   var row = [ver.RepID, ver.VersionID, ver.CreatedAt, ver.ClosesAt, ver.Campaign,
              JSON.stringify(ver.Self), JSON.stringify(ver.Coach), JSON.stringify(ver.Focus || []),
@@ -240,11 +384,11 @@ function saveSkills_(body) {
   if (!back || back.RepID !== ver.RepID || back.VersionID !== ver.VersionID)
     return json_({ ok: false, api: API, error: 'the sheet did not keep the save' });
 
-  return json_({ ok: true, api: API, version: back, opened: opened, edited: !!target,
-                 rated: Object.keys(back.Self).length });
+  return json_({ ok: true, api: API, version: who.role === 'rep' ? repView_(back) : back, opened: opened,
+                 edited: !!target, rated: Object.keys(back.Self).length });
 }
 
-/* { token, action:'saveCatalog', catalog, baseRev, by }
+/* { key, action:'saveCatalog', catalog, baseRev, by }   coach only
    Optimistic concurrency, same as the hub's sync: if someone else edited the
    skills since this browser last read them, hand theirs back rather than
    silently flattening it. */
@@ -259,8 +403,8 @@ function saveCatalog_(body) {
   return json_({ ok: true, catalogRev: next });
 }
 
-/* First run anywhere: the dashboard offers its built-in list so there is
-   something to edit. Taken only if nothing is stored, so forty browsers
+/* First run anywhere: the coaches' dashboard offers its built-in list so there
+   is something to edit (coach only). Taken only if nothing is stored, so forty browsers
    loading at once can't fight over it. */
 function seedCatalog_(body) {
   var cur = readCatalog_();

@@ -98,6 +98,22 @@ function makeGas(opts){
     createTextOutput(s){ return {setMimeType(){ return this; }, getContent:() => s}; }
   };
   const Logger = {log(){}};
+  /* the slice of Utilities the auth code uses. Apps Script hands bytes back as
+     signed (-128..127) numbers; these do too, so a sign bug shows up here. */
+  const crypto = require("crypto");
+  const signed = buf => Array.from(buf, b => (b > 127 ? b - 256 : b));
+  const unsigned = bytes => Buffer.from(bytes.map(b => b & 255));
+  const asBuf = v => (typeof v === "string" ? Buffer.from(v, "utf8") : unsigned(v));
+  const Utilities = {
+    Charset:{UTF_8:"UTF_8"},
+    DigestAlgorithm:{SHA_256:"SHA_256"},
+    computeDigest(alg, value){
+      if(alg !== "SHA_256") throw new Error("the fake only digests SHA_256");
+      return signed(crypto.createHash("sha256").update(asBuf(value)).digest());
+    },
+    computeHmacSha256Signature(value, key){ return signed(crypto.createHmac("sha256", asBuf(key)).update(asBuf(value)).digest()); },
+    base64EncodeWebSafe(bytes){ return unsigned(bytes).toString("base64").replace(/\+/g, "-").replace(/\//g, "_"); }
+  };
   /* the script's clock: new Date() with no arguments is state.now when one is set */
   const RealDate = Date;
   class FakeDate extends RealDate {
@@ -105,7 +121,7 @@ function makeGas(opts){
     static now(){ return state.now ? new RealDate(state.now).getTime() : RealDate.now(); }
   }
 
-  return {globals:{SpreadsheetApp, PropertiesService, LockService, ContentService, Logger, Date:FakeDate}, state};
+  return {globals:{SpreadsheetApp, PropertiesService, LockService, ContentService, Utilities, Logger, Date:FakeDate}, state};
 }
 
 /* Run a .gs file with the fakes as its globals. `transform` may rewrite the
