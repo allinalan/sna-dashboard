@@ -840,9 +840,12 @@
   @keyframes pageIn{from{opacity:0}}
   .pane-in{animation:pageIn .2s var(--ease-out) both}
 
-  /* first load — a loading card instead of an empty coach board with "Seed data"
-     on it (what a rep used to see for the whole wait). init() takes body.booting off. */
+  /* first load — a loading card instead of an empty board (what a rep used to
+     see for the whole wait). init() takes body.booting off. */
   #loading{display:none;text-align:center;padding:90px 20px}
+  .stale-banner{display:block;text-align:center;line-height:1.9;background:#fff4e0;border:1px solid #e6c07a;color:#5a3d00;border-radius:12px;padding:10px 14px;margin:14px 0;font-size:14px}
+  .stale-banner.hidden{display:none}
+  .demo-banner{position:sticky;top:0;z-index:50;background:#7a1f1f;color:#fff;font-weight:700;text-align:center;padding:8px 12px;font-size:14px;letter-spacing:.02em}
   body.booting #loading{display:block}
   body.booting #view-team,body.booting #view-rep,body.booting .toggle{display:none}
   @keyframes bootPulse{0%,100%{opacity:1;transform:none}50%{opacity:.5;transform:scale(.92)}}
@@ -971,6 +974,11 @@
 <div class="wrap">
 
   <!-- ════ TEAM ════ -->
+  <!-- stale: live data stopped loading after a good load; what's on screen is from that load, said at the top -->
+  <div id="stale-banner" class="stale-banner hidden" role="status" aria-live="polite">
+    Offline &middot; these numbers are from <b id="stale-when"></b> and may be out of date.
+    <button type="button" class="form-btn ghost" onclick="retryNow()" style="margin-left:8px">Try again</button>
+  </div>
   <div id="view-team">
     <div class="period" style="display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap">
       <div>
@@ -1281,11 +1289,13 @@
   <!-- offline: data unreachable before the first load — retried automatically -->
   <div id="offline" class="hidden" style="text-align:center;padding:90px 20px">
     <div class="mark serif" style="margin:0 auto 18px;width:52px;height:52px;font-size:24px">忍</div>
-    <div class="gate-t">Connecting to your dashboard&hellip;</div>
+    <div class="gate-t" id="offline-title">Connecting to your dashboard&hellip;</div>
     <div class="gate-l">
-      We can't reach the data right now. This page retries on its own every minute &mdash;<br>
+      We can't reach the data right now, so nothing is shown. This page retries on its own every minute &mdash;<br>
       check your connection, and text Alan if it still won't load.
     </div>
+    <button type="button" class="form-btn" id="offline-retry" onclick="retryNow()" style="margin-top:18px">Try again now</button>
+    <div class="gate-l" id="offline-last" role="status" aria-live="polite" style="margin-top:10px"></div>
   </div>
 
   <!-- gated: personal rep dashboards aren't launched yet (CONFIG.REP_LINKS_LIVE) -->
@@ -1423,7 +1433,7 @@ function repCampaigns(r){
   const set=new Set([currentCampaign(),nextCampaign()]);
   WEEKLY_RAW.forEach(w=>{if(String(w.RepID)===String(r.id))set.add(rowCampaign(w));});
   PLANNER_RAW.forEach(pr=>{if(String(pr.RepID)===String(r.id)&&pr.Campaign)set.add(String(pr.Campaign).trim());});
-  if(SEED.some(x=>x.id===r.id&&x.sales&&x.sales.some(v=>v!=null)))set.add("Fall 2025");
+  {const h=histSales(r.id);if(h&&h.some(v=>v!=null))set.add("Fall 2025");}
   return [...set].sort((a,b)=>campKey(a)-campKey(b));
 }
 function setPlanCampaign(c){
@@ -1440,83 +1450,34 @@ const campPills=r=>`<div class="camp-pills">`+repCampaigns(r).map(c=>{
     return `<button class="camp-pill ${c===PLAN_CAMPAIGN?"on":""}" onclick="setPlanCampaign('${c}')">${c}${tag?`<span class="tag">${tag}</span>`:""}</button>`;
   }).join("")+`</div>`;
 
-/* ═══════════════ SEED DATA (real Fall 2025) ═══════════════
-   sales[] / acct[] are weekly (wk1..wk17). apptsCompleted = real Fall total.
-   standards are DERIVED from acct[] for the seed (1→all, partial→some, 0→miss).
-   the per-channel stat object (calls/booked/done/orders/cpo/recs, shifts, leads)
-   is absent in the seed → all channel & diagnostic cells render "—" until the form is live.
-   joinWeek>1 = mid-campaign joiner (pre-join weeks render "—"). */
-const SEED = [
- {id:"r01",name:"Arri McDonald",region:"Evansville",manager:"Self-managed",tier:"Path",pay:"4%",goal:"$80k (200k career)",joinWeek:1,apptsCompleted:47,recs:85,
-  sales:[5488,4949,6932,2647,4872,0,9029,7198,5046,6256,1493,3936,6497,9213,2022,null,null],
-  acct:[0,0,1,1,1,1,1,.5,1,.5,1,.5,1,.25,.25,0,0]},
- {id:"r02",name:"Cameron Couts",region:"E Valley",manager:"Dani Kalil",tier:"Masters",pay:"5%",goal:"—",joinWeek:1,apptsCompleted:18,recs:8,
-  sales:[4180,-286,0,6112,1113,-1747,11565,2864,3152,6750,4405,3563,4079,6315,5207,5041,5710],
-  acct:[1,.5,.5,1,1,.5,1,.5,1,.5,.5,.5,1,.5,.5,0,0]},
- {id:"r03",name:"Jason Guerrero",region:"Oregon",manager:"Jeremy Bell",tier:"Path",pay:"4%",goal:"$40,000 (silver cup)",joinWeek:1,apptsCompleted:29,recs:20,
-  sales:[4369,4270,2658,2051,480,2372,2989,977,3379,3222,5861,6047,1998,3150,3641,4245,9147],
-  acct:[.25,.25,.25,.25,.25,.25,.25,.25,.25,.25,.25,.25,.25,.25,.25,0,0]},
- {id:"r04",name:"Daenelmar Mendoza",region:"Oregon",manager:"Jeremy Bell",tier:"Path",pay:"4%",goal:"$40,000",joinWeek:1,apptsCompleted:27,recs:83,
-  sales:[1078,4638,809,2834,223,424,183,-176,1808,4042,737,0,1162,1270,4063,2098,2271],
-  acct:[1,1,1,1,.5,1,1,.5,1,1,.5,.25,.25,.25,1,.5,0]},
- {id:"r05",name:"Jillene Bouwmeester",region:"Lakeview",manager:"Jake Dougherty",tier:"Path",pay:"$299",goal:"$85k",joinWeek:1,apptsCompleted:null,recs:null,
-  sales:[3633,16020,798,4009,5409,0,3127,3695,408,1252,315,4659,4509,557,1925,798,0],
-  acct:[.5,.5,.5,.5,.5,.5,1,1,1,1,.25,1,1,1,0,0,0]},
- {id:"r06",name:"Orly Gonzalez",region:"Wilco",manager:"Stacy Campbell",tier:"Path",pay:"$450",goal:"—",joinWeek:1,apptsCompleted:40,recs:1,
-  sales:[8406,1141,0,2494,1761,3910,4161,832,86,1294,1932,399,6116,1401,297,2274.25,1451],
-  acct:[.5,.5,.5,.5,.5,.5,.5,.5,1,.5,1,.5,1,.5,.5,.5,1]},
- {id:"r07",name:"Matthew Aragon",region:"South West Valley",manager:"Riley Efros",tier:"Path",pay:"4%",goal:"$40k (100k career)",joinWeek:1,apptsCompleted:14,recs:0,
-  sales:[872,46,1015,4176,1152,9149,2479,0,518,262,0,3728,1395,5155,1670,7017,1719],
-  acct:[1,1,1,1,1,1,1,.5,1,1,1,1,1,.25,0,.25,0]},
- {id:"r08",name:"Tanner House",region:"San Marcos",manager:"Demian Scopp",tier:"Path",pay:"4%",goal:"$1k+ every week",joinWeek:1,apptsCompleted:56,recs:63,
-  sales:[1031,1516,2654,6758,255,-980,405,0,602,428,1671,3342,2182,2938,2636,0,5779],
-  acct:[1,1,1,1,1,.5,.5,.5,.5,.5,.5,1,1,1,1,1,0]},
- {id:"r09",name:"Kendall Gooch",region:"E Valley",manager:"Dani Kalil",tier:"Path",pay:"4%",goal:"$30k",joinWeek:1,apptsCompleted:8,recs:8,
-  sales:[0,142,1376,669,0,2195,1312,0,0,1112,2817,5880,3489,4161,4216,841,92],
-  acct:[.5,.5,.5,.25,.25,.25,.25,.25,.25,.25,1,.25,.25,.25,.25,.25,0]},
- {id:"r10",name:"Gianni Griffith",region:"San Marcos",manager:"Demian Scopp",tier:"Path",pay:"4%",goal:"—",joinWeek:1,apptsCompleted:null,recs:null,
-  sales:[2353,0,1158,240,1264,-463,3847,506,1452,1822,1626,5128,0,2577,552,1527,0],
-  acct:[0,.5,.5,.5,.5,.5,.5,.5,.5,0,0,.25,0,0,0,0,0]},
- {id:"r11",name:"Dami Makuolo",region:"—",manager:"Ben Lee",tier:"Path",pay:"4%",goal:"—",joinWeek:1,apptsCompleted:null,recs:null,
-  sales:[2794,293,0,1053,1875,299,1073,1255,1601,581,1241,1470,1215,1182,4500,1842,3623],
-  acct:[1,.25,.25,.25,.25,.25,.25,.25,.25,.25,.25,.25,.25,.25,.25,.25,1]},
- {id:"r12",name:"Logan Precord",region:"Lubbock",manager:"Gerardo Luera",tier:"Path",pay:"4%",goal:"$77k (150k career)",joinWeek:1,apptsCompleted:9,recs:28,
-  sales:[0,1002,139,0,3514,1054,1226,-913,1561,0,0,0,3856,3954,501,1683,2730],
-  acct:[1,1,.5,1,1,1,.25,.25,.25,.25,.25,.25,.25,.25,.25,0,0]},
- {id:"r13",name:"Carter Jolly",region:"Monmouth County",manager:"Greg",tier:"Path",pay:"$450",goal:"—",joinWeek:1,apptsCompleted:8,recs:18,
-  sales:[1543,0,4100,0,0,0,0,648,0,0,2598,0,0,2390,0,0,0],
-  acct:[1,1,1,.5,.5,.5,.5,1,.5,.5,1,.5,.5,1,.25,0,0]},
- {id:"r14",name:"Seth Beneze",region:"Granbury",manager:"Mackenzie Cooper",tier:"Path",pay:"4%",goal:"$50k",joinWeek:1,apptsCompleted:12,recs:9,
-  sales:[3,0,389,0,769,0,1343,0,751,138,5453,113,1885,613,-665,2474,529],
-  acct:[.5,.5,0,0,.5,1,1,.5,.5,.5,1,.5,.5,.5,.5,.25,0]},
- {id:"r15",name:"Everett Stone",region:"Plano",manager:"Mack Patterson",tier:"Path",pay:"3%",goal:"$20k",joinWeek:1,apptsCompleted:14,recs:30,
-  sales:[1059,140,1421,294,2236,1250,0,548,0,0,989,0,168,379,0,2073,170],
-  acct:[.5,1,1,.5,1,1,.5,.25,.25,.5,.25,.5,.5,.5,.25,.25,.25]},
- {id:"r16",name:"Blake McNally",region:"—",manager:"—",tier:"Path",pay:"3%",goal:"—",joinWeek:1,apptsCompleted:null,recs:null,
-  sales:[3268,2516,97,132,1462,55,366,542,0,114,0,0,0,2513,0,0,27],
-  acct:[0,.5,.5,.5,.5,.5,.5,.5,.5,.5,.5,.5,.5,.5,1,0,0]},
- {id:"r17",name:"Jenelle Jacobs",region:"South Tulsa",manager:"Bronc Berry",tier:"Path",pay:"3%",goal:"150k before Jan 1",joinWeek:1,apptsCompleted:6,recs:12,
-  sales:[383,400,0,80,0,0,0,0,0,1310,0,0,2154,0,757,1104,0],
-  acct:[1,.5,.5,.25,.25,.25,.25,.25,.25,1,.5,.5,0,0,0,0,0]},
- {id:"r18",name:"Seth Charboneux",region:"Norman",manager:"Tytus Russell",tier:"Path",pay:"3%",goal:"—",joinWeek:1,apptsCompleted:null,recs:null,
-  sales:[0,0,0,0,0,369,0,663,166,80,885,0,0,0,0,0,0],
-  acct:[0,0,1,.25,.25,.25,.25,.25,.25,.25,0,0,0,0,0,0,0]},
- {id:"r19",name:"Austin Shumsky",region:"Edmond",manager:"Nick Matlack",tier:"Path",pay:"3%",goal:"$30k (10k income)",joinWeek:3,apptsCompleted:5,recs:33,
-  sales:[null,null,766,325,114,785,0,0,0,0,0,0,201,47,534,188,214],
-  acct:[null,null,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0]},
- {id:"r20",name:"Jovin Villegas",region:"—",manager:"Gerardo Luera",tier:"Path",pay:"3%",goal:"—",joinWeek:1,apptsCompleted:null,recs:null,
-  sales:[0,0,94,77,0,0,145,0,0,0,0,0,915,0,-107,668,1365],
-  acct:[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]},
- {id:"r21",name:"Kai Lewin",region:"North",manager:"Ethan Campbell",tier:"Path",pay:"4%",goal:"—",joinWeek:1,apptsCompleted:7,recs:5,
-  sales:[0,0,0,0,90,0,0,0,0,0,0,0,0,0,454,0,0],
-  acct:[.5,.5,.25,.25,.25,.25,.25,.25,.25,.25,.25,.25,.25,.25,.25,0,0]},
- {id:"r22",name:"Savannah Siqueiros",region:"Cedar Falls",manager:"Trenton Cielocha",tier:"Path",pay:"$299",goal:"—",joinWeek:3,apptsCompleted:1,recs:11,
-  sales:[null,null,0,256,0,0,0,0,0,0,0,0,0,0,0,0,0],
-  acct:[null,null,1,.5,.5,.5,.5,.5,.5,.5,1,0,0,0,0,0,0]},
- {id:"r23",name:"Alex Cada",region:"Irvine",manager:"Tim Lazo",tier:"Path",pay:"4%",goal:"$26k",joinWeek:3,apptsCompleted:null,recs:null,
-  sales:[null,null,0,0,0,370,0,0,0,0,0,0,0,0,0,0,0],
-  acct:[null,null,0,0,0,0,0,null,null,null,null,null,null,null,null,null,null]}
-];
+/* ═══════════════ NO SAMPLE PEOPLE IN THIS PUBLIC PAGE ═══════════════
+   Real mentee records were embedded here as "seed data" until 2026-11-30 (privacy fix PRIV-01) and were removed.
+   Live mode shows only what the backend returns. Before the first good load it shows the "can't reach the data"
+   screen with a retry, never sample rows. Synthetic rows exist only in demo mode (?demo=1): they load from
+   demo/synthetic-mentees.js, every person in them is invented, and the page says DEMO the whole time. */
+const DEMO_MODE=new URLSearchParams(location.search).get("demo")==="1"||!CONFIG.USE_LIVE_DATA;
+let DEMO_ROWS=[];                                   // synthetic rows; filled only in demo mode
+let LAST_GOOD_AT=0;                                 // when this page last loaded live data (0 = never)
+const histSales=id=>DEMO_MODE?((DEMO_ROWS.find(x=>x.id===id)||{}).sales||null):null; // Fall 2025 history: demo only
+function loadDemo(){
+  return new Promise((res,rej)=>{
+    const sc=document.createElement("script");
+    sc.src="demo/synthetic-mentees.js";
+    sc.onload=()=>{DEMO_ROWS=(window.SNA_SYNTHETIC_MENTEES||[]).map(r=>({...r}));res();};
+    sc.onerror=()=>rej(new Error("demo data file missing"));
+    document.head.appendChild(sc);
+  });
+}
+if(DEMO_MODE){
+  /* demo never talks to a real backend and never writes the skills tracker's saved copy on this shared origin */
+  const realFetch=window.fetch.bind(window);
+  window.fetch=(u,o)=>{
+    const url=new URL(String((u&&u.url)||u),location.href);
+    return url.origin===location.origin?realFetch(u,o):Promise.reject(new Error("demo mode: no live requests"));
+  };
+  const realSet=Storage.prototype.setItem;
+  Storage.prototype.setItem=function(k,v){if(String(k).indexOf("sna_skills")===0)return;return realSet.call(this,k,v);};
+}
 
 /* ═══════════════ DATA LOAD — one fetch feeds every view ═══════════════ */
 let DATA=[], ROSTER_RAW=[], CALLS_RAW=[], SURVEY_RAW=[], PLANNER_RAW=[];
@@ -1534,7 +1495,10 @@ async function loadFlags(){
   }catch(e){} // unreachable: keep the last known value
 }
 async function loadData(){
-  if(!CONFIG.USE_LIVE_DATA){DATA=SEED;HAVE_DATA=true;setSource(false);resolveIdentity();return;}
+  if(DEMO_MODE){
+    try{await loadDemo();}catch(e){console.warn(e);}
+    DATA=DEMO_ROWS;HAVE_DATA=DEMO_ROWS.length>0;REP_LINKS=true;setSource("demo");resolveIdentity();return;
+  }
   /* All ten requests go out at once. They used to go one after another, so the
      first paint waited for the SUM of them — ~6 s on wifi, 7–10 s on a phone,
      most of it the two Apps Script calls (~2 s each, Google's floor). Now it
@@ -1572,20 +1536,21 @@ async function loadData(){
     SCRIPT_FOLDERS_RAW=nonEmpty(raw[9]);
     applyCampaign();
     HAVE_DATA=true;
+    LAST_GOOD_AT=Date.now();
     setSource(true);
     if(!REP_PARAM)loadCallPrep();                     // coach view: the call prep notes (coach key, private sheet)
   }
   catch(e){
     console.warn("Live fetch failed:",e);
     await side;                                        // a failed tab rejects early; the flag must still land first
-    if(HAVE_DATA){setSource("stale");return;}          // blip mid-session: keep last good data as-is
-    if(REP_PARAM){setSource("stale");resolveIdentity();return;} // rep with no data yet: connecting screen, never seed
-    DATA=SEED;setSource(false);                        // admin with no data yet: seed beats a blank page
+    if(HAVE_DATA){setSource("stale");return;}          // blip mid-session: keep THIS page's last good data, labelled with its time
+    setSource("stale");                                // no data yet (coach or rep): the "can't reach the data" screen with a retry, never sample rows
   }
   resolveIdentity();
 }
 function resolveIdentity(){
-  if(!REP_PARAM){MODE="admin";ME=null;return;}
+  if(!REP_PARAM){MODE=HAVE_DATA?"admin":"offline";ME=null;return;}
+  if(!HAVE_DATA){MODE="offline";ME=null;return;}   // backend unreachable: say so, not "not launched yet" (the flag couldn't be read either)
   if(!REP_LINKS){MODE="gated";ME=null;return;} // rep links not launched yet (hub toggle, checked every refresh)
   ME=DATA.find(r=>String(r.id).toLowerCase()===REP_PARAM.toLowerCase())||null;
   // only a trusted load may declare a link dead — a failed fetch gets the
@@ -1644,9 +1609,18 @@ function onCampaignChange(){
 }
 function setSource(state){ // true=live · false=seed · "stale"=offline, last good data kept
   const dot=document.getElementById("src-dot"),lab=document.getElementById("src-label");
-  if(state==="stale"){dot.className="dot seed";lab.textContent="Offline — retrying every 60s";return;}
-  dot.className="dot"+(state?"":" seed");
-  lab.textContent=state?"Live · refreshes 60s":"Seed data";
+  if(state==="demo"){dot.className="dot seed";lab.textContent="DEMO · synthetic people, not real mentees";return;}
+  const sb=$("stale-banner");
+  if(sb)sb.classList.toggle("hidden",!(state==="stale"&&LAST_GOOD_AT));
+  if(state==="stale"){
+    dot.className="dot seed";
+    if(sb&&LAST_GOOD_AT)$("stale-when").textContent=new Date(LAST_GOOD_AT).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"});
+    lab.textContent=LAST_GOOD_AT?"Offline · showing data from "+new Date(LAST_GOOD_AT).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})+" · retrying every 60s":"Offline · retrying every 60s";
+    const t=$("offline-last");if(t)t.textContent="Last try "+new Date().toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})+" — no data shown until it loads.";
+    return;
+  }
+  dot.className="dot";
+  lab.textContent="Live · refreshes 60s";
 }
 let WEEKLY_RAW=[];
 async function gviz(url){
@@ -1991,7 +1965,7 @@ function plannerFor(r){
   /* actuals for the campaign being planned — the live merge when it's the one
      on screen, raw rows for any other, the seed for Fall 2025 */
   const planSales = PLAN_CAMPAIGN===SELECTED_CAMPAIGN ? r.sales
-    : (PLAN_CAMPAIGN==="Fall 2025" && (SEED.find(x=>x.id===r.id)||{}).sales)
+    : (PLAN_CAMPAIGN==="Fall 2025" && histSales(r.id))
       || campaignSales(r.id,PLAN_CAMPAIGN);
   const weeksArr=Array.from({length:weeks},(_,i)=>{
     const plan=weekly[i+1]||weekly[String(i+1)]||null;
@@ -2456,7 +2430,7 @@ function campaignSummaryHtml(p){
   const rep=DATA.find(x=>x.id===PLAN_REP)||{id:PLAN_REP,sales:[]};
   const history=repCampaigns(rep).filter(c=>c!==nextCampaign()).map(c=>{
     const sales=c===SELECTED_CAMPAIGN?rep.sales
-      :(c==="Fall 2025"&&(SEED.find(x=>x.id===rep.id)||{}).sales)||campaignSales(rep.id,c);
+      :(c==="Fall 2025"&&histSales(rep.id))||campaignSales(rep.id,c);
     const a=(sales||[]).filter(v=>v!=null);
     if(!a.length)return null;
     const t=a.reduce((x,y)=>x+y,0);
@@ -3619,6 +3593,7 @@ function ensureOpenVersion(repId){
    everyone — the team board is the point of their copy. Both get the
    catalog, which is shared. Cached for a minute. */
 async function loadSkills(force){
+  if(DEMO_MODE)return;                              // the skills tracker is off in demo mode
   const scope=(MODE==="rep"&&ME)?String(ME.id):"*";
   if(!force&&SK_LOADED&&SK_SCOPE===scope&&Date.now()-SK_FETCHED_AT<60000)return;
   /* never pull a fresh copy over work that hasn't been sent: the old numbers
@@ -4449,6 +4424,7 @@ function skRowHtml(sk,o){
 
 /* ── the board ── */
 function renderSkills(){
+  if(DEMO_MODE)return;                              // the skills tracker is off in demo mode
   const pane=$("rep-pane-skills"); if(!pane)return;
   if(REP_TAB!=="skills")return;
   const r=skTarget();
@@ -4701,7 +4677,7 @@ function skTabCount(){
    worst at. That last one is what the hub's Topic Bank wants. */
 function renderSkillsTeam(){
   const sec=$("skills-team-sec"); if(!sec)return;
-  if(MODE==="rep"){sec.classList.add("hidden");return;}
+  if(MODE==="rep"||DEMO_MODE){sec.classList.add("hidden");return;}   // the skills tracker is off in demo mode
   sec.classList.remove("hidden");
   if(!SK_LOADED){
     $("skills-team").innerHTML=`<div class="plan-empty">Loading skillsets…</div>`;
@@ -4840,7 +4816,12 @@ function renderAll(){
   fillRepSelect();renderRep();renderScriptsTab();
 }
 async function init(){
-  if(!REP_PARAM)$("loading-title").textContent="Loading the team board…";
+  if(!REP_PARAM){$("loading-title").textContent="Loading the team board…";$("offline-title").textContent="The team board can't load right now";}
+  if(DEMO_MODE){
+    document.body.classList.add("demo");
+    document.body.insertAdjacentHTML("afterbegin",'<div class="demo-banner" role="note">DEMO &middot; synthetic data for testing &middot; none of these people are real mentees</div>');
+    document.querySelectorAll('[data-tab="skills"],#skills-team-sec').forEach(el=>el.classList.add("hidden"));
+  }
   const slow=setTimeout(()=>{$("loading-sub").textContent="Still working on it — a slow connection can take a little longer.";},10000);
   try{
     await loadData();                                 // loadData() also brings the hub feed in, both modes
@@ -4855,11 +4836,20 @@ async function init(){
   watchChartWidth();
   /* the skillset feed is lazy — but a rep's own row is small and makes the tab
      badge honest from the first paint, so fetch it once in the background. */
-  if(MODE==="rep"||MODE==="admin")loadSkills().then(()=>{skTabCount();if(REP_TAB==="skills")renderSkills();});
+  if((MODE==="rep"||MODE==="admin")&&!DEMO_MODE)loadSkills().then(()=>{skTabCount();if(REP_TAB==="skills")renderSkills();});
   if(TAB_PARAM.indexOf("skill")===0){if(MODE!=="rep")setView("rep");setRepTab("skills");}
   else if(TAB_PARAM.indexOf("script")===0){if(MODE!=="rep")setView("rep");setRepTab("scripts");}
   paneIn(MODE==="locked" ? $("lockout") : MODE==="offline" ? $("offline") : MODE==="gated" ? $("gated") : $("view-"+(MODE==="rep"?"rep":"team")));
-  if(CONFIG.USE_LIVE_DATA)setInterval(refreshTick,CONFIG.REFRESH_MS);
+  if(!DEMO_MODE)setInterval(refreshTick,CONFIG.REFRESH_MS);
+}
+/* the offline screen's button: one immediate try, with the outcome said out loud */
+async function retryNow(){
+  const btn=$("offline-retry");if(btn){btn.disabled=true;btn.textContent="Trying…";}
+  try{await refreshTick();}
+  finally{
+    if(btn){btn.disabled=false;btn.textContent="Try again now";}
+    if(MODE!=="offline"&&MODE!=="locked"&&MODE!=="gated")paneIn($("view-"+(MODE==="rep"?"rep":"team")));
+  }
 }
 /* the timed refresh: reload the sheet, then repaint only if something changed */
 async function refreshTick(){
