@@ -19,7 +19,7 @@ const m = SRC.match(/\/\*SNA_AUTH_BEGIN\*\/[\s\S]*?\/\*SNA_AUTH_END\*\//);
 if(!m){ console.error("FAIL: no SNA_AUTH block in " + path.basename(GS)); process.exit(1); }
 const BLOCK = m[0];
 /* change the block in all three repos, then this hash in all three tests */
-const BLOCK_SHA256 = "116bb27424b810cfb24589f02bc7a689ab4d9ee8ec0a412c36b5537877fa1b7b";
+const BLOCK_SHA256 = "ed9e8691c85576bc257ebd76959b78221d0ba6dec453e0414a546e4d47e5366f";
 
 const COACH = "Zq8-tV3xR_mK2pL7wN4bY9c";               // 23 characters, invented
 const SECRET = "sna-test-secret-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";

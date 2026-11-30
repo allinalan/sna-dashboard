@@ -271,7 +271,8 @@ function repLinks_(body) {
 
    Wrong guesses are counted in CacheService: AUTH.failMax.coach wrong coach
    keys within AUTH.failWindowS pause ALL coach-key checks for that long, and
-   AUTH.failMax.rep bad links for one RepID pause that RepID. Only DIFFERENT
+   AUTH.failMax.rep bad links for one RepID pause that RepID (and the check-in
+   script's feed key has its own counter, AUTH.failMax.feed). Only DIFFERENT
    wrong values count (a browser that keeps sending one stale key is one
    failure, not a lockout). A pause refuses the right credential too (that is
    what makes it a limit), and it says so. No credential, token or key is
@@ -281,7 +282,7 @@ var AUTH = {
   prevUntilProp: 'REP_LINK_SECRET_PREV_UNTIL', registryProp: 'REP_LINK_REGISTRY_ID',
   registryTab: 'RepLinks', registryHead: ['RepID', 'Version', 'Revoked', 'UpdatedAt', 'UpdatedBy', 'Note'],
   minCoach: 22, minCoachDistinct: 10, minSecret: 43, sigLen: 32, linkDays: 120, regCacheS: 60,
-  failMax: { coach: 20, rep: 10 }, failWindowS: 900,
+  failMax: { coach: 20, rep: 10, feed: 20 }, failWindowS: 900,
   repIdRe: /^[A-Za-z0-9_.-]{1,40}$/,
   tokenRe: /^([1-9][0-9]{0,5})\.([0-9]{5,6})\.([A-Za-z0-9_-]{32})$/,
   dashboard: 'https://allinalan.github.io/sna-dashboard/'

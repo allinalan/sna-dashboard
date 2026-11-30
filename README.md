@@ -204,11 +204,11 @@ can never reach the sheet the whole academy's sales run on.
 
 If you edit the `.gs` afterwards you must **Deploy ▸ Manage deployments ▸ edit ▸
 New version**, or the web app keeps serving the old code. The script says what
-it can do in every reply (`api`, currently **3**); the page hides anything a
+it can do in every reply (`api`, currently **4**); the page hides anything a
 deployment is too old for instead of getting it wrong.
 
 To check which version is deployed, open the feed in a browser (a plain GET
-returns the catalog and never a rating) and look for `"api":3`:
+returns the catalog and never a rating) and look for `"api":4`:
 
 ```
 <SKILLS_URL>
@@ -216,29 +216,39 @@ returns the catalog and never a rating) and look for `"api":3`:
 
 ### Who may read and write what
 
-Since 2026-11-30 the script decides who is calling; the page and this repo hold
-no secret. Two **Script properties** (Project Settings ▸ Script properties) do:
+Since 2026-11-30 the scripts decide who is calling; the page and this repo hold no
+secret. The rules are the `SNA_AUTH` block in `SNA-Skills-Sync.gs`, the same text as
+in the hub sync script and the SharpNinja check-in script (`tests/sna-auth.test.js`
+pins its hash and a signature vector). **Script properties** (Project Settings ▸ Script
+properties; names here, values only there) hold the secrets:
 
 | Property | What it is |
 |---|---|
-| `COACH_KEY` | the coach key, the same value the hub asks for once on its Mentees tab |
-| `REP_LINK_SECRET` | 32+ random characters; the **same value** goes in the hub sync script. Changing it voids every rep link |
-| `REP_LINKS_REVOKED` | optional: comma-separated RepIDs whose links are refused |
+| `COACH_KEY` | the coach key: 22+ characters of random base64url (128 bits), the same value the hub asks for once on its Mentees tab. A shorter or plainer value turns coach access off |
+| `REP_LINK_SECRET` | 43+ random characters (256 bits); the **same value** in the hub and check-in scripts |
+| `REP_LINK_SECRET_PREV`, `REP_LINK_SECRET_PREV_UNTIL` | only during a rotation: the old secret and the last day (yyyy-mm-dd) it still verifies |
+| `REP_LINK_REGISTRY_ID` | the private "SNA Rep Links" sheet: each mentee's link version, and Revoked=Y |
 
 - **A coach** is whoever sends the coach key (the page sends the one the hub
   keeps in the browser, in the POST body). A coach reads every version and
   writes anything, including the catalog.
-- **A rep** is a personal link `?rep=<RepID>&k=<sig>`, where `sig` is
-  HMAC-SHA256 of `rep:<RepID>` under `REP_LINK_SECRET`, base64url, first 32
-  characters. The script saves only that RepID's board, never the Coach column,
-  and answers with `RepID, VersionID, CreatedAt, ClosesAt, Campaign, Self,
-  Focus, UpdatedAt` only. The page keeps `k` in memory and the tab's
-  sessionStorage, never localStorage.
+- **A mentee** is a personal link `?rep=<RepID>#k=<v>.<e>.<sig>`: `v` is their
+  link version in the registry (raising it retires every older link of theirs),
+  `e` the last day it works (links are minted for 120 days; every reminder text
+  carries a fresh one), `sig` HMAC-SHA256 of `sna-link-v2|RepID|v|e`. The token
+  is after `#`, so it never reaches a server or a Referer; the page reads it,
+  keeps it in memory and the tab's sessionStorage (never localStorage), and
+  takes it out of the address bar with `history.replaceState`. The script saves
+  only that RepID's board, never the Coach column, and answers with `RepID,
+  VersionID, CreatedAt, ClosesAt, Campaign, Self, Focus, UpdatedAt` only.
 - **Anyone** gets the catalog (GET). Everything else is
-  `{"ok":false,"error":"unauthorized"}`, the page says so in words, and the
-  ratings tapped stay on the device until a good link or key is used.
-- Signed links come from the coach-only `repLinks` action (here or in the hub
-  sync script). Nothing in this repo contains one.
+  `{"ok":false,"error":"unauthorized","why":<reason>}`: `no_credential`,
+  `link_invalid`, `link_replaced`, `link_expired`, `locked` (too many wrong
+  tries: 15 minutes), `coach_key_invalid` or `not_configured`. The page says
+  each in words, and the ratings tapped stay on the device.
+- Links come from the coach-only `repLinks` action (here, in the hub sync script, or
+  in the check-in script, which the Mac jobs ask with their feed key). Nothing in this
+  repo contains one.
 
 ### How it stores things
 
@@ -305,14 +315,22 @@ and a Masters-only script that must not show for `r01` (Path):
 
 The performance board is unchanged: campaign snapshot, standards heatmap,
 weekly trend, channel diagnostics, planner, assignments, check-in and call
-notes. It's fed by the **Weekly** check-in form through the Google Sheet named
-in `CONFIG.SHEET_ID`, and refreshes every 60 seconds.
+notes. It's fed by the **Weekly** check-in form through the performance sheet,
+and refreshes every 60 seconds.
 
-Every load asks for all its data **at once**: the eight sheet tabs, the hub feed
-and the rep-links switch. So the first paint waits for the slowest request,
-not the sum of them. That's about 2 s, set by Google's Apps Script. One at a time
-it was about 6 s on wifi and 7–10 s on a phone. Until the data lands, a loading
-card shows, never the empty coach board.
+Since 2026-11-30 that sheet is **not** read directly (it used to be, anonymously,
+over Google's gviz endpoint, which let anyone with its id read every tab). The page
+makes one `POST {action:"perfData"}` to the check-in script (`CONFIG.WEBAPP_URL`)
+with the coach key or the mentee's link: a coach gets every tab; a mentee gets
+their own rows (no coach notes), the assignments and scripts for their program,
+and the team's weekly numbers under made-up ids with no names, words or times (for
+the team strip, the board and the chart's team line); anyone else gets
+"unauthorized" and the page shows a "this link needs replacing" screen that is not
+retried every minute. The page no longer names the sheet.
+
+Every load asks for all its data **at once**: perfData, the hub feed and the
+rep-links switch. Until the data lands, a loading card shows, never the empty coach
+board.
 
 Reps reach the [Design Your Life worksheet](https://allinalan.github.io/sna-design-your-life/)
 (`CONFIG.DYL_URL`) from two places: a **Plan your hours** row at the foot of the
