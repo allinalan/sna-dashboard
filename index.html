@@ -1335,7 +1335,7 @@ const CONFIG = {
   SCRIPT_FOLDER_TAB: "ScriptFolders",   // its folders: category › sub-folder
   WEEKLY_FORM_URL: "https://docs.google.com/forms/d/e/1FAIpQLSdIAf_SaV1m2ASTN4YzEBeVxp7o-gkIBXqhCCbO5vmuNh7cTQ/viewform",
   HUB_URL: "https://allinalan.github.io/sna-master-hub/",
-  HUB_SYNC_URL: "https://script.google.com/macros/s/AKfycbyw7ngyqNuO9AHQnCeb1paTfoDRWX1sTkJMlhC2zB9BKDuo_O-SF9XWke2e1QiA_Y9A/exec?token=sharpninja", // the hub's calendar feed (token already public in the hub source)
+  HUB_SYNC_URL: "https://script.google.com/macros/s/AKfycbyw7ngyqNuO9AHQnCeb1paTfoDRWX1sTkJMlhC2zB9BKDuo_O-SF9XWke2e1QiA_Y9A/exec", // the hub's feed: GET = public calendar; POST read with a coach key or signed link adds the marks
   CALENDLY_URL: "https://calendly.com/sharp-ninja-academy",
   DYL_URL: "https://allinalan.github.io/sna-design-your-life/",  // Design Your Life worksheet — answers stay on the rep's own device
   SURVEY_FORM_URL: "https://docs.google.com/forms/d/e/1FAIpQLSedU7b3dOX6JQs8fcRJbqB5q3dmbEc9fSoUm-rmpK9484R4cQ/viewform",
@@ -1345,13 +1345,48 @@ const CONFIG = {
      rep rating themselves can never touch the performance sheet. Paste the
      /exec URL from SNA-Skills-Sync.gs here to switch the shared copy on; until
      then the tracker runs against this browser's localStorage and says so. */
-  SKILLS_URL: "https://script.google.com/macros/s/AKfycbzkKjacsrbyzXY2_JV4G64lGETcW0ptkILVM3bydCUuMI-sdZZwTwNs-698nMVCJv-WLQ/exec",
-  SKILLS_TOKEN: "sharpninja"
+  SKILLS_URL: "https://script.google.com/macros/s/AKfycbzkKjacsrbyzXY2_JV4G64lGETcW0ptkILVM3bydCUuMI-sdZZwTwNs-698nMVCJv-WLQ/exec"
+  /* No token here any more (2026-11-30): the scripts decide who is calling
+     from the coach key or the signed rep link (see AUTH below). */
 };
 
 /* ── Identity: ?rep=<RepID> locks the page to that one rep (their personal link).
    Bare URL = Admin (coach) view. No picker fallback — an unknown id shows a lockout. ── */
 const REP_PARAM=(new URLSearchParams(location.search).get("rep")||"").trim();
+
+/*AUTH_BEGIN*/
+/* ── Who this page is, to the scripts (2026-11-30) ──────────────────────
+   A personal link is ?rep=<RepID>&k=<signature>. The Skills and hub scripts
+   check k against their own secret and then let this page read and save that
+   one mentee's rows, nothing else; the coach-only fields never come back. k is
+   kept in memory and in this tab's sessionStorage (so a reload without it in
+   the address bar still works), never in localStorage.
+   A coach is whoever has the coach key the hub keeps in localStorage. A ?rep=
+   link with no k in a coach's browser opens with that key (the hub's roster
+   links), and in a rep's browser it can read the public parts only.
+   Both travel in POST bodies, never in a URL. */
+const REP_SIG=(function(params,rep){
+  if(!rep)return "";
+  const sk="sna_rep_k::"+rep.toLowerCase(), q=(params.get("k")||"").trim();
+  try{ if(q){sessionStorage.setItem(sk,q);return q;} return sessionStorage.getItem(sk)||""; }catch(e){return q;}
+})(new URLSearchParams(location.search),REP_PARAM);
+function coachKey(){try{return localStorage.getItem("sna_coach_key")||"";}catch(e){return "";}}
+/* the credential fields for a POST body: {rep,k} on a signed rep link, else {key} when this browser has the coach key, else {} */
+function snaAuth(){
+  if(REP_PARAM&&REP_SIG)return {rep:REP_PARAM,k:REP_SIG};
+  const key=coachKey();
+  return key?{key}:{};
+}
+/* what to tell the person when a script says "unauthorized" */
+function authProblem(){
+  if(REP_PARAM&&!coachKey())return REP_SIG
+    ?"This link isn't accepted any more. Text Alan for your new personal link."
+    :"This link is missing its key, so it can't load or save your ratings. Text Alan for your personal link.";
+  return coachKey()
+    ?"The coach key was refused. Re-enter it on the hub's Mentees tab, then reload."
+    :"Enter the coach key on the hub's Mentees tab, then reload this page.";
+}
+/*AUTH_END*/
 
 /* ?tab=skills (or #skills) opens straight onto the skillset board — the link a
    coach texts when they want someone to go and rate themselves. */
@@ -2518,9 +2553,11 @@ async function planSave(){
     DemoCompPct:f.dc||0,DemoClosePct:f.dcl||0,DemoAvgOrder:f.dav||0,
     SvcCompPct:f.sc||0,SvcClosePct:f.scl||0,SvcAvgOrder:f.sav||0,ShiftAvg:f.sh||0,
     WeeklyJSON:JSON.stringify(weekly)};
+  Object.assign(body,snaAuth());                 // the check-in script will check this; extra fields are ignored until then
   $("plan-saved").textContent="saving…";
   try{
     const j=await fetch(CONFIG.WEBAPP_URL,{method:"POST",body:JSON.stringify(body)}).then(r=>r.json());
+    if(j&&j.error==="unauthorized")throw new Error(authProblem());
     if(!j.ok)throw new Error(j.error||"save failed");
     $("plan-saved").textContent="saved ✓";
     await loadData();
@@ -2737,7 +2774,7 @@ async function assignSubmit(){
   if(!text&&!link)return say("Add some text or a link.","err");
   if(link&&!/^https?:\/\//i.test(link))return say("The link needs to start with http:// or https://","err");
   btn.disabled=true; say("Sending…");
-  const body={action:"submitAssignment",repId:ME.id,assignmentId:sel.value,text,link};
+  const body=Object.assign({action:"submitAssignment",repId:ME.id,assignmentId:sel.value,text,link},snaAuth());
   let j=null;
   for(let attempt=1;attempt<=2&&!j;attempt++){
     try{j=await fetch(CONFIG.WEBAPP_URL,{method:"POST",body:JSON.stringify(body)}).then(r=>r.json());}
@@ -2761,7 +2798,20 @@ async function loadHubCalendar(maxAge){
   const ttl=maxAge||10*60000;
   try{const c=JSON.parse(sessionStorage.getItem("sna_hubcal")||"null");if(c&&Date.now()-c.t<ttl&&c.d&&c.d.checkins&&c.d.attendance){HUB_CAL=c.d;return;}}catch(e){}
   try{
-    const j=await (await fetch(CONFIG.HUB_SYNC_URL)).json();
+    /* signed link or coach key: the calendar plus the marks this page may see
+       (a rep: their own; a coach: everyone's). Otherwise, or if that's refused,
+       the public calendar alone. */
+    let j=null;
+    const auth=snaAuth();
+    if(auth.k||auth.key){
+      try{
+        j=await (await fetch(CONFIG.HUB_SYNC_URL,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},cache:"no-store",
+          body:JSON.stringify(Object.assign({action:"read",_t:Date.now()},auth))})).json();
+        if(j&&j.error==="unauthorized")console.warn("hub feed: "+authProblem());
+      }catch(e){j=null;}
+      if(!j||!j.ok)j=null;
+    }
+    if(!j)j=await (await fetch(CONFIG.HUB_SYNC_URL)).json();
     if(j&&j.ok&&j.data){
       HUB_CAL={calendar:j.data.calendar||[],topicTiers:j.data.topicTiers||{},callTime:String((j.data.meta||{}).callTime||""),
                checkins:j.data.checkins||{},    // the Weekly Check-ins board — purple squares are 1-on-1s
@@ -3537,6 +3587,7 @@ let SK_FIX=null;
 let SK_API=0;
 let SK_INFLIGHT=0, SK_CHAIN=Promise.resolve();
 let SK_SAVE={state:"idle",at:0,note:""};   // idle · saved · mismatch. A failure lives on its patch (p.failed).
+let SK_AUTH="";            // set when the storage script refused who this page is: what to tell them
 let SK_TOAST=null, SK_TOAST_T=null;
 let SK_VIEW={repId:"",canRate:false};      // what renderSkills last drew, for the Save bar
 let SK_HOWTO=null;         // the how-to: null = open until something is rated, else what they chose
@@ -3604,16 +3655,28 @@ async function loadSkills(force){
     if(!skillsLive()){ skLoadLocal(scope); }
     else{
       try{
-        const u=CONFIG.SKILLS_URL+"?token="+encodeURIComponent(CONFIG.SKILLS_TOKEN)
-          +(scope==="*"?"":"&rep="+encodeURIComponent(scope));
-        const j=await (await fetch(u)).json();
-        if(!j||!j.ok)throw new Error((j&&j.error)||"bad reply");
-        SK_API=+j.api||1;                     // a script from before 2026-10-06 sends none
-        SK_VERSIONS=(j.versions||[]).map(normVersion);
-        applyCatalog(j.catalog,j.catalogRev);
-        /* first run anywhere: hand the built-in list up so there's something
-           to edit. The script only takes it if it has nothing. */
-        if(!CATALOG_STORED)skSeedCatalog();
+        /* POST, so the credential never sits in a URL. A rep's answer is their
+           own versions without the coach's column; a coach's is everyone's. */
+        const body=Object.assign({action:"read",_t:Date.now()},snaAuth());
+        if(scope!=="*")body.repId=scope;
+        const j=await fetch(CONFIG.SKILLS_URL,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},cache:"no-store",
+          body:JSON.stringify(body)}).then(r=>r.json());
+        if(j&&j.error==="unauthorized"){
+          /* refused: say so, keep whatever this device holds, and still show
+             the catalog (public). Nothing retries this on its own. */
+          SK_AUTH=authProblem(); SK_API=+j.api||0;
+          skLoadLocal(scope);
+          try{const c=await (await fetch(CONFIG.SKILLS_URL)).json();if(c&&c.ok)applyCatalog(c.catalog,c.catalogRev);}catch(e){}
+        } else {
+          if(!j||!j.ok)throw new Error((j&&j.error)||"bad reply");
+          SK_AUTH="";
+          SK_API=+j.api||1;                     // a script from before 2026-10-06 sends none
+          SK_VERSIONS=(j.versions||[]).map(normVersion);
+          applyCatalog(j.catalog,j.catalogRev);
+          /* first run anywhere: hand the built-in list up so there's something
+             to edit. The script only takes it if it has nothing, and only from a coach. */
+          if(!CATALOG_STORED&&j.role==="coach")skSeedCatalog();
+        }
       }catch(e){
         console.warn("skills feed unavailable — falling back to this device",e);
         SK_API=0;
@@ -3637,10 +3700,11 @@ function applyCatalog(cat,rev){
   rebuildSkillIndex();
 }
 async function skSeedCatalog(){
-  if(!skillsLive())return;
+  const auth=snaAuth();
+  if(!skillsLive()||!auth.key)return;          // coach only: the script refuses anyone else
   try{
     const j=await fetch(CONFIG.SKILLS_URL,{method:"POST",body:JSON.stringify(
-      {token:CONFIG.SKILLS_TOKEN,action:"seedCatalog",catalog:SKILL_SEED})}).then(r=>r.json());
+      Object.assign({action:"seedCatalog",catalog:SKILL_SEED},auth))}).then(r=>r.json());
     if(j&&j.ok&&j.catalog){applyCatalog(j.catalog,j.catalogRev);}
   }catch(e){}
 }
@@ -3778,17 +3842,21 @@ function skSaveOne(id,opts){
   return (SK_CHAIN=SK_CHAIN.then(run,run));     // one at a time, so an older answer can't land on top of a newer one
 }
 async function skSend(p,opts){
-  const body={token:CONFIG.SKILLS_TOKEN,action:"saveSkills",repId:p.repId,
+  const body=Object.assign({action:"saveSkills",repId:p.repId,
     self:p.self,coach:p.coach,focus:p.focus,campaign:currentCampaign(),
-    windowDays:SK_WINDOW_DAYS,newVersionId:p.newVersionId||null,by:skBy()};
+    windowDays:SK_WINDOW_DAYS,newVersionId:p.newVersionId||null,by:skBy()},snaAuth());
   if(p.versionId)body.versionId=p.versionId;
   let j=null;
   for(let attempt=1;attempt<=2&&!j;attempt++){
     try{j=await fetch(CONFIG.SKILLS_URL,{method:"POST",body:JSON.stringify(body),keepalive:!!opts.leaving}).then(r=>r.json());}
     catch(e){if(attempt===2)j={ok:false,error:"network"};}
   }
+  /* refused: the taps stay queued and on screen, the bar says why, and only
+     the person pressing Try again sends them again */
+  if(j&&j.error==="unauthorized"){SK_AUTH=authProblem();skRestore(p,"unauthorized");return false;}
   if(!j||!j.ok){skRestore(p,(j&&j.error)||"error");return false;}
   if(!j.version){skRestore(p,"no answer from the sheet");return false;}
+  SK_AUTH="";
   /* the server has the last word on which version an edit belongs to —
      it may have merged into one another device opened first */
   const v=normVersion(j.version);
@@ -3910,6 +3978,7 @@ function skBar(){
     const why=failed[0].failed;
     cls="err"; msg="<b>⚠ Not saved</b>";
     sub=why==="network"?"couldn't reach the sheet · your changes are still here"
+      :why==="unauthorized"?esc(SK_AUTH||authProblem())+" · your changes are still here"
       :why==="version not found"?"that version isn't in the sheet any more · reload the page"
       :esc(why)+" · your changes are still here";
     btns=cancel+btn("Try again");
@@ -4132,9 +4201,10 @@ async function catSave(msg){
   if(!skillsLive()){skSay((msg||"Saved")+" · on this device","ok");return;}
   skSay("saving…","");
   try{
-    const j=await fetch(CONFIG.SKILLS_URL,{method:"POST",body:JSON.stringify(
-      {token:CONFIG.SKILLS_TOKEN,action:"saveCatalog",catalog:SKILL_CATS,baseRev:CATALOG_REV,
-       by:"coach"})}).then(r=>r.json());
+    const j=await fetch(CONFIG.SKILLS_URL,{method:"POST",body:JSON.stringify(Object.assign(
+      {action:"saveCatalog",catalog:SKILL_CATS,baseRev:CATALOG_REV,by:"coach"},snaAuth()))}).then(r=>r.json());
+    /* kept on this device (skWriteLocalCatalog above); nothing retries it on its own */
+    if(j&&j.error==="unauthorized")return skSay("⚠ not saved — "+authProblem(),"err");
     if(j&&j.conflict){
       applyCatalog(j.catalog,j.catalogRev);
       skWriteLocalCatalog(); renderSkills();
@@ -4476,6 +4546,8 @@ function renderSkills(){
       +`<button class="camp-pill ${SK_LENS==="coach"?"on":""}" onclick="setSkillLens('coach')" title="your read — they never see it">Coach rating</button></div>`)
     +`</div>`;
 
+  if(skillsLive()&&SK_AUTH)
+    h+=`<div class="sk-note" role="alert"><b>${esc(SK_AUTH)}</b> Anything you rate here stays on this device until then.</div>`;
   if(!skillsLive())
     h+=`<div class="sk-note"><b>These numbers are only on this device so far.</b>
       The shared copy switches on the moment <span class="mono">SNA-Skills-Sync.gs</span> is deployed and its URL goes

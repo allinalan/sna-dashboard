@@ -3,7 +3,7 @@
 // Skillset tab can be driven end to end (rate, Save, correct a past version)
 // without touching Google, the live sheet, or anyone's real ratings.
 //
-//   node tools/dev-server.js   → http://localhost:8822/?rep=r01&tab=skills   a rep's own page
+//   node tools/dev-server.js   → http://localhost:8822/?rep=r01&k=<printed>&tab=skills   a rep's own page
 //                                http://localhost:8822/?tab=skills           the coaches' page
 //                                http://localhost:8822/__hub                 the page inside a stand-in
 //                                                                            for the hub's Performance tab
@@ -81,7 +81,14 @@ function page(){
 page();                                              // fail at startup, not on the first request
 
 /* ── the storage script on fakes ── */
-const gas = makeGas();
+/* dev-only secrets, so the access rules run exactly as deployed: a rep page
+   needs its signed link (printed at start) and the coach page needs the coach
+   key in localStorage (see below). Nothing here is a real key. */
+const DEV_COACH_KEY = "dev-coach-key";
+const DEV_REP_SECRET = "dev-only-rep-link-secret-0123456789abcdef";
+const gas = makeGas({props:{COACH_KEY:DEV_COACH_KEY, REP_LINK_SECRET:DEV_REP_SECRET}});
+const devSig = id => require("crypto").createHmac("sha256", DEV_REP_SECRET).update("rep:" + id).digest("base64")
+  .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "").slice(0, 32);
 const beforeApi2 = src => {
   const a = "var target = String(body.versionId || '').trim();";
   if(!src.includes(a) || !src.includes("api: API, ")) throw new Error("dev-server: API=1 can't find what to take out of SNA-Skills-Sync.gs");
@@ -158,7 +165,8 @@ http.createServer((req, res) => {
   });
 }).listen(PORT, () => {
   console.log(`dashboard dev server${OLD ? " (storage script as before API 2)" : ""}`);
-  console.log(`  rep page    http://localhost:${PORT}/?rep=r01&tab=skills`);
-  console.log(`  coach page  http://localhost:${PORT}/?tab=skills`);
+  console.log(`  rep page    http://localhost:${PORT}/?rep=r01&k=${devSig("r01")}&tab=skills`);
+  console.log(`  coach page  http://localhost:${PORT}/?tab=skills   first, in the console: localStorage.setItem("sna_coach_key","${DEV_COACH_KEY}")`);
+  console.log(`  unsigned    http://localhost:${PORT}/?rep=r01&tab=skills   (what an old link sees: refused, said on the page)`);
   console.log(`  in the hub  http://localhost:${PORT}/__hub`);
 });

@@ -80,7 +80,9 @@ hub's Mentees roster.
 
 - Their mentee's self ratings, read-only under the **Self rating** lens.
 - **Coach rating** — the coach's own read of the same skill, in its own column.
-  **Reps never see it.** A rep rating themselves and their coach rating them
+  **Reps never see it**, and the storage script enforces that: a rep's page is
+  never sent the Coach column and can't write it (see [Who may read and write
+  what](#who-may-read-and-write-what)). A rep rating themselves and their coach rating them
   never overwrite each other: only the cells that changed go up the wire, and
   the script merges them.
 - **Blind spots** — anywhere self and coach are **3 or more apart**. That list is
@@ -202,15 +204,41 @@ can never reach the sheet the whole academy's sales run on.
 
 If you edit the `.gs` afterwards you must **Deploy ▸ Manage deployments ▸ edit ▸
 New version**, or the web app keeps serving the old code. The script says what
-it can do in every reply (`api`, currently **2**); the page hides anything a
+it can do in every reply (`api`, currently **3**); the page hides anything a
 deployment is too old for instead of getting it wrong.
 
-To check which version is deployed, open the feed with a rep id nobody has
-(it returns the catalog and no ratings) and look for `"api":2`:
+To check which version is deployed, open the feed in a browser (a plain GET
+returns the catalog and never a rating) and look for `"api":3`:
 
 ```
-<SKILLS_URL>?token=sharpninja&rep=none
+<SKILLS_URL>
 ```
+
+### Who may read and write what
+
+Since 2026-11-30 the script decides who is calling; the page and this repo hold
+no secret. Two **Script properties** (Project Settings ▸ Script properties) do:
+
+| Property | What it is |
+|---|---|
+| `COACH_KEY` | the coach key, the same value the hub asks for once on its Mentees tab |
+| `REP_LINK_SECRET` | 32+ random characters; the **same value** goes in the hub sync script. Changing it voids every rep link |
+| `REP_LINKS_REVOKED` | optional: comma-separated RepIDs whose links are refused |
+
+- **A coach** is whoever sends the coach key (the page sends the one the hub
+  keeps in the browser, in the POST body). A coach reads every version and
+  writes anything, including the catalog.
+- **A rep** is a personal link `?rep=<RepID>&k=<sig>`, where `sig` is
+  HMAC-SHA256 of `rep:<RepID>` under `REP_LINK_SECRET`, base64url, first 32
+  characters. The script saves only that RepID's board, never the Coach column,
+  and answers with `RepID, VersionID, CreatedAt, ClosesAt, Campaign, Self,
+  Focus, UpdatedAt` only. The page keeps `k` in memory and the tab's
+  sessionStorage, never localStorage.
+- **Anyone** gets the catalog (GET). Everything else is
+  `{"ok":false,"error":"unauthorized"}`, the page says so in words, and the
+  ratings tapped stay on the device until a good link or key is used.
+- Signed links come from the coach-only `repLinks` action (here or in the hub
+  sync script). Nothing in this repo contains one.
 
 ### How it stores things
 
@@ -244,7 +272,8 @@ A section's description rides in the catalog as `d` on the section
 
 ```
 node tests/skills-sync.test.js    # the storage script on in-memory fakes
-node tools/dev-server.js          # http://localhost:8822/?rep=r01&tab=skills
+node tools/dev-server.js          # prints a signed rep link and how to set the dev coach key
+node tests/auth-client.test.js    # the page's credential handling (k never in localStorage or a URL)
 ```
 
 The dev server serves `index.html` with the sample mentees and the **real**
