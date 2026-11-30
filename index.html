@@ -3,6 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
 <title>Sharp Ninja Academy — Mentee Dashboard</title>
 <meta name="description" content="Sharp Ninja Academy mentee performance — weekly check-ins, standards, and sales by channel. Live coach dashboard.">
 <meta name="theme-color" content="#0E0B08" media="(prefers-color-scheme: dark)">
@@ -1298,6 +1299,15 @@
     <div class="gate-l" id="offline-last" role="status" aria-live="polite" style="margin-top:10px"></div>
   </div>
 
+  <!-- refused: the check-in script doesn't accept this page's credential (an old, expired
+       or replaced link, or no coach key). Nothing is shown and nothing retries on its own. -->
+  <div id="refused" class="hidden" style="text-align:center;padding:90px 20px">
+    <div class="mark serif" style="margin:0 auto 18px;width:52px;height:52px;font-size:24px">忍</div>
+    <div class="gate-t" id="refused-title">This link needs replacing</div>
+    <div class="gate-l" id="refused-why" role="status" aria-live="polite"></div>
+    <button type="button" class="form-btn" id="refused-retry" onclick="retryNow()" style="margin-top:18px">Try again</button>
+  </div>
+
   <!-- gated: personal rep dashboards aren't launched yet (CONFIG.REP_LINKS_LIVE) -->
   <div id="gated" class="hidden" style="text-align:center;padding:90px 20px">
     <div class="mark serif" style="margin:0 auto 18px;width:52px;height:52px;font-size:24px">忍</div>
@@ -1322,17 +1332,9 @@
 const CONFIG = {
   USE_LIVE_DATA: true,
   REP_LINKS_LIVE: false,   // offline fallback only — the LIVE value is the hub's "Rep dashboard links" toggle (Settings tab RepLinks row, read via ?action=flags each refresh)
-  SHEET_ID: "1tFedrarhfz2_iQ7gYEa5Foh08SawwV9MhrtAjENAlfE",
-  ROSTER_TAB: "Roster",
-  WEEKLY_TAB: "Weekly",
-  CALLS_TAB: "Calls",           // RepID · Month · Status · CallDateTime · Coach
-  SURVEY_TAB: "CallSurvey",     // Timestamp · RepID · Month · Takeaways · ActionSteps
-  PLANNER_TAB: "Planner",       // per rep per campaign planner inputs
-  ASSIGN_TAB: "Assignments",            // catalog — spec §5.1
-  OVERRIDE_TAB: "AssignmentOverrides",  // per-rep due date / NA — §5.2
-  SUBMISSION_TAB: "Submissions",        // one row per version — §5.3
-  SCRIPT_TAB: "Scripts",                // the script library: one row a script (hub ▸ Scripts writes it)
-  SCRIPT_FOLDER_TAB: "ScriptFolders",   // its folders: category › sub-folder
+  /* No sheet id here any more (2026-11-30): the performance data comes from the
+     check-in script (WEBAPP_URL, action perfData), which decides from the coach key
+     or the signed link what this page may see. The sheet itself is not public. */
   WEEKLY_FORM_URL: "https://docs.google.com/forms/d/e/1FAIpQLSdIAf_SaV1m2ASTN4YzEBeVxp7o-gkIBXqhCCbO5vmuNh7cTQ/viewform",
   HUB_URL: "https://allinalan.github.io/sna-master-hub/",
   HUB_SYNC_URL: "https://script.google.com/macros/s/AKfycbyw7ngyqNuO9AHQnCeb1paTfoDRWX1sTkJMlhC2zB9BKDuo_O-SF9XWke2e1QiA_Y9A/exec", // the hub's feed: GET = public calendar; POST read with a coach key or signed link adds the marks
@@ -1355,21 +1357,34 @@ const CONFIG = {
 const REP_PARAM=(new URLSearchParams(location.search).get("rep")||"").trim();
 
 /*AUTH_BEGIN*/
-/* ── Who this page is, to the scripts (2026-11-30) ──────────────────────
-   A personal link is ?rep=<RepID>&k=<signature>. The Skills and hub scripts
-   check k against their own secret and then let this page read and save that
-   one mentee's rows, nothing else; the coach-only fields never come back. k is
-   kept in memory and in this tab's sessionStorage (so a reload without it in
-   the address bar still works), never in localStorage.
+/* ── Who this page is, to the scripts (SNA auth v2, 2026-11-30) ─────────
+   A personal link is ?rep=<RepID>#k=<v>.<e>.<sig>. The part after # never
+   leaves the phone: a browser doesn't send it to a server or in a Referer
+   (and the no-referrer meta above covers every other link on the page). The
+   page reads k once, keeps it in memory and in this tab's sessionStorage, and
+   takes it out of the address bar and this history entry with
+   history.replaceState, so a copied URL, a screenshot or the browser history
+   holds only ?rep=. It is never put in localStorage (github.io is one origin
+   for all of Alan's pages) and never in a URL the page requests. The scripts
+   check it against their own secret and the link registry, then send back
+   that one mentee's rows and nothing else.
    A coach is whoever has the coach key the hub keeps in localStorage. A ?rep=
    link with no k in a coach's browser opens with that key (the hub's roster
-   links), and in a rep's browser it can read the public parts only.
-   Both travel in POST bodies, never in a URL. */
-const REP_SIG=(function(params,rep){
+   links). Both travel in POST bodies only. */
+const HASH_PARAMS=(function(h){h=String(h||"").replace(/^#/,"");return new URLSearchParams(h.indexOf("=")>=0?h:"");})(location.hash);
+const HASH_TAB=String(location.hash||"").indexOf("=")>=0?(HASH_PARAMS.get("tab")||""):String(location.hash||"").replace("#","");
+const REP_SIG=(function(hash,rep){
   if(!rep)return "";
-  const sk="sna_rep_k::"+rep.toLowerCase(), q=(params.get("k")||"").trim();
+  const sk="sna_rep_k::"+rep.toLowerCase(), q=(hash.get("k")||"").trim();
   try{ if(q){sessionStorage.setItem(sk,q);return q;} return sessionStorage.getItem(sk)||""; }catch(e){return q;}
-})(new URLSearchParams(location.search),REP_PARAM);
+})(HASH_PARAMS,REP_PARAM);
+/* the token leaves the address bar and this history entry; it stays in memory and in this tab */
+(function(){
+  if(!HASH_PARAMS.has("k"))return;
+  const rest=new URLSearchParams(HASH_PARAMS); rest.delete("k");
+  const h=rest.toString();
+  try{ history.replaceState(history.state,"",location.pathname+location.search+(h?"#"+h:"")); }catch(e){}
+})();
 function coachKey(){try{return localStorage.getItem("sna_coach_key")||"";}catch(e){return "";}}
 /* the credential fields for a POST body: {rep,k} on a signed rep link, else {key} when this browser has the coach key, else {} */
 function snaAuth(){
@@ -1377,11 +1392,19 @@ function snaAuth(){
   const key=coachKey();
   return key?{key}:{};
 }
-/* what to tell the person when a script says "unauthorized" */
-function authProblem(){
-  if(REP_PARAM&&!coachKey())return REP_SIG
-    ?"This link isn't accepted any more. Text Alan for your new personal link."
-    :"This link is missing its key, so it can't load or save your ratings. Text Alan for your personal link.";
+/* what to tell the person when a script says "unauthorized". why is the
+   script's one word for it (the SNA auth block's authWhy_). */
+function authProblem(why){
+  if(REP_PARAM&&!coachKey()){
+    if(!REP_SIG||why==="no_credential")return "This link is missing its key, so it can't load your dashboard. Open the newest link Alan texted you, or text Alan for your personal link.";
+    if(why==="link_expired")return "This link has expired. Open the newest link Alan texted you, or text Alan for a new one.";
+    if(why==="link_replaced")return "A newer link was sent to you, so this one is retired. Open the newest link Alan texted you.";
+    if(why==="locked")return "Too many tries with this link just now. Wait 15 minutes, then try again.";
+    if(why==="not_configured")return "The dashboard can't check links right now. Try again later, or text Alan.";
+    return "This link isn't accepted any more. Text Alan for your new personal link.";
+  }
+  if(why==="locked")return "Coach access is paused for 15 minutes after repeated wrong coach keys. Try again after that.";
+  if(why==="not_configured")return "The coach key isn't set up in the script yet (Script Properties).";
   return coachKey()
     ?"The coach key was refused. Re-enter it on the hub's Mentees tab, then reload."
     :"Enter the coach key on the hub's Mentees tab, then reload this page.";
@@ -1390,7 +1413,7 @@ function authProblem(){
 
 /* ?tab=skills (or #skills) opens straight onto the skillset board — the link a
    coach texts when they want someone to go and rate themselves. */
-const TAB_PARAM=((new URLSearchParams(location.search).get("tab")||"")+location.hash.replace("#","")).trim().toLowerCase();
+const TAB_PARAM=((new URLSearchParams(location.search).get("tab")||"")+HASH_TAB).trim().toLowerCase();
 
 /* ── ?embed=1: running inside the hub's Performance tab. The chrome the hub
    already provides (masthead, footer, grain) comes off; the Team/Rep toggle,
@@ -1521,6 +1544,7 @@ let SCRIPTS_RAW=[], SCRIPT_FOLDERS_RAW=[];         // the script library — hub
 let HUB_CAL=null;                                 // {calendar,topicTiers,callTime,checkins,attendance} from the hub, or null
 let ASSIGN_CAMPAIGN=null;                         // campaign shown in the Assignments section (defaults to current)
 let HAVE_DATA=false; // a trusted load happened (live fetch, or seed by config)
+let AUTH_WHY="";     // the check-in script refused this page's credential: its one-word reason (authProblem says it in words)
 let REP_LINKS=CONFIG.REP_LINKS_LIVE; // runtime value of the hub's "Rep dashboard links" toggle; sticky across failed fetches
 async function loadFlags(){
   if(!REP_PARAM)return; // only rep links care
@@ -1534,41 +1558,28 @@ async function loadData(){
     try{await loadDemo();}catch(e){console.warn(e);}
     DATA=DEMO_ROWS;HAVE_DATA=DEMO_ROWS.length>0;REP_LINKS=true;setSource("demo");resolveIdentity();return;
   }
-  /* All ten requests go out at once. They used to go one after another, so the
-     first paint waited for the SUM of them — ~6 s on wifi, 7–10 s on a phone,
-     most of it the two Apps Script calls (~2 s each, Google's floor). Now it
-     waits for the slowest one. The rules are unchanged: the rep-links flag
-     lands before resolveIdentity reads it, and a load is kept whole or not
-     at all (a failed Weekly no longer leaves a fresh Roster beside it). */
+  /* One request for the performance data, beside the flag and the hub feed.
+     It used to be ten anonymous gviz reads of the whole sheet; now the check-in
+     script answers perfData with what this credential may see: a coach gets
+     every tab, a mentee gets their own rows (plus the team's numbers with no
+     names on them, for the team strip and the board), nobody else gets
+     anything. The rules are unchanged: the rep-links flag lands before
+     resolveIdentity reads it, and a load is kept whole or not at all. */
   const side=Promise.all([
     loadFlags(),
     loadHubCalendar(REP_PARAM?10*60000:50000)        // group-call calendar + Ben's 1-on-1 marks
   ]);                                                // both swallow their own errors, so this never rejects
   try{
-    const base=`https://docs.google.com/spreadsheets/d/${CONFIG.SHEET_ID}/gviz/tq?tqx=out:json&headers=1&sheet=`;
-    const tab=async(name,optional)=>{ // optional tabs return [] until they exist
-      try{return await gviz(base+encodeURIComponent(name));}
-      catch(e){if(optional)return [];throw e;}
-    };
-    const [,raw]=await Promise.all([side,Promise.all([
-      tab(CONFIG.ROSTER_TAB),
-      tab(CONFIG.WEEKLY_TAB),
-      tab(CONFIG.CALLS_TAB,true),
-      tab(CONFIG.SURVEY_TAB,true),
-      tab(CONFIG.PLANNER_TAB,true),
-      tab(CONFIG.ASSIGN_TAB,true),
-      tab(CONFIG.OVERRIDE_TAB,true),
-      tab(CONFIG.SUBMISSION_TAB,true),
-      tab(CONFIG.SCRIPT_TAB,true),
-      tab(CONFIG.SCRIPT_FOLDER_TAB,true)
-    ])]);
+    const [,j]=await Promise.all([side,loadPerf()]);
+    const t=j.tabs||{}, rows=n=>Array.isArray(t[n])?t[n]:[];
     const nonEmpty=rows=>rows.filter(o=>Object.values(o).some(v=>v!=null&&String(v).trim()!==""));
-    [ROSTER_RAW,WEEKLY_RAW,CALLS_RAW,SURVEY_RAW,PLANNER_RAW]=raw;
-    ASSIGN_RAW=nonEmpty(raw[5]);
-    OVERRIDE_RAW=nonEmpty(raw[6]);
-    SUB_RAW=nonEmpty(raw[7]);
-    SCRIPTS_RAW=nonEmpty(raw[8]);
-    SCRIPT_FOLDERS_RAW=nonEmpty(raw[9]);
+    ROSTER_RAW=rows("Roster");WEEKLY_RAW=rows("Weekly");CALLS_RAW=rows("Calls");SURVEY_RAW=rows("CallSurvey");PLANNER_RAW=rows("Planner");
+    ASSIGN_RAW=nonEmpty(rows("Assignments"));
+    OVERRIDE_RAW=nonEmpty(rows("AssignmentOverrides"));
+    SUB_RAW=nonEmpty(rows("Submissions"));
+    SCRIPTS_RAW=nonEmpty(rows("Scripts"));
+    SCRIPT_FOLDERS_RAW=nonEmpty(rows("ScriptFolders"));
+    AUTH_WHY="";
     applyCampaign();
     HAVE_DATA=true;
     LAST_GOOD_AT=Date.now();
@@ -1576,14 +1587,41 @@ async function loadData(){
     if(!REP_PARAM)loadCallPrep();                     // coach view: the call prep notes (coach key, private sheet)
   }
   catch(e){
-    console.warn("Live fetch failed:",e);
-    await side;                                        // a failed tab rejects early; the flag must still land first
-    if(HAVE_DATA){setSource("stale");return;}          // blip mid-session: keep THIS page's last good data, labelled with its time
-    setSource("stale");                                // no data yet (coach or rep): the "can't reach the data" screen with a retry, never sample rows
+    await side;                                        // a failed request rejects early; the flag must still land first
+    if(e&&e.refused){                                  // the script doesn't accept this page's credential: show nothing, say why
+      AUTH_WHY=e.why||"no_credential";
+      forgetData();
+      setSource("refused");
+    }
+    else{
+      console.warn("Live fetch failed:",e);
+      if(HAVE_DATA){setSource("stale");return;}        // blip mid-session: keep THIS page's last good data, labelled with its time
+      setSource("stale");                              // no data yet (coach or rep): the "can't reach the data" screen with a retry, never sample rows
+    }
   }
   resolveIdentity();
 }
+/* POST perfData with this page's credential. Resolves to the script's answer;
+   rejects with .refused (and .why) when the script says unauthorized, or with
+   an ordinary error when it can't be reached or answers something else. */
+async function loadPerf(){
+  const body=Object.assign({action:"perfData",campaign:SELECTED_CAMPAIGN,_t:Date.now()},snaAuth());
+  const res=await fetch(CONFIG.WEBAPP_URL,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},cache:"no-store",body:JSON.stringify(body)});
+  const j=await res.json();
+  if(j&&j.ok&&j.tabs)return j;
+  if(j&&j.error==="unauthorized"){const err=new Error("unauthorized");err.refused=true;err.why=String(j.why||"");throw err;}
+  throw new Error((j&&j.error)||"the check-in script sent no data");
+}
+/* a refused credential keeps nothing on screen, not even this page load's earlier data */
+function forgetData(){
+  DATA=[];ROSTER_RAW=[];WEEKLY_RAW=[];CALLS_RAW=[];SURVEY_RAW=[];PLANNER_RAW=[];
+  ASSIGN_RAW=[];OVERRIDE_RAW=[];SUB_RAW=[];SCRIPTS_RAW=[];SCRIPT_FOLDERS_RAW=[];
+  HAVE_DATA=false;LAST_GOOD_AT=0;ME=null;
+}
 function resolveIdentity(){
+  if(AUTH_WHY){                                    // refused: say why, never a lockout or "offline"
+    MODE=(REP_PARAM&&!REP_LINKS&&!coachKey())?"gated":"refused";ME=null;return;
+  }
   if(!REP_PARAM){MODE=HAVE_DATA?"admin":"offline";ME=null;return;}
   if(!HAVE_DATA){MODE="offline";ME=null;return;}   // backend unreachable: say so, not "not launched yet" (the flag couldn't be read either)
   if(!REP_LINKS){MODE="gated";ME=null;return;} // rep links not launched yet (hub toggle, checked every refresh)
@@ -1645,6 +1683,7 @@ function onCampaignChange(){
 function setSource(state){ // true=live · false=seed · "stale"=offline, last good data kept
   const dot=document.getElementById("src-dot"),lab=document.getElementById("src-label");
   if(state==="demo"){dot.className="dot seed";lab.textContent="DEMO · synthetic people, not real mentees";return;}
+  if(state==="refused"){dot.className="dot seed";lab.textContent="Not loaded · see the message below";const b=$("stale-banner");if(b)b.classList.add("hidden");return;}
   const sb=$("stale-banner");
   if(sb)sb.classList.toggle("hidden",!(state==="stale"&&LAST_GOOD_AT));
   if(state==="stale"){
@@ -1658,12 +1697,6 @@ function setSource(state){ // true=live · false=seed · "stale"=offline, last g
   lab.textContent="Live · refreshes 60s";
 }
 let WEEKLY_RAW=[];
-async function gviz(url){
-  const txt=await (await fetch(url)).text();
-  const json=JSON.parse(txt.match(/setResponse\(([\s\S]*)\);?$/)[1]);
-  const cols=json.table.cols.map(c=>(c.label||"").trim());
-  return json.table.rows.map(r=>{const o={};r.c.forEach((cell,i)=>o[cols[i]]=cell?cell.v:null);return o;});
-}
 function mergeSheet(roster,weekly){
   return roster.filter(p=>String(p.Active).toUpperCase()!=="N").map(p=>{
     const subs=weekly.filter(w=>String(w.RepID)===String(p.RepID));
@@ -2106,7 +2139,7 @@ function renderLeaderboard(target="leaderboard",selId="lb-metric"){
   let html=`<div class="lb-row h"><div>#</div><div>Mentee</div><div></div><div style="text-align:right">${$(selId).selectedOptions[0].text}</div></div>`;
   html+=rows.map((r,i)=>{
     const me=ME&&r.id===ME.id?' style="background:var(--accent-soft)"':'';
-    return `<div class="lb-row"${me}><div class="lb-rank ${i<3?'top':''}">${i+1}</div><div class="lb-name">${r.name}<span class="tag">${r.tier}</span></div><div class="lb-bar-wrap"><div class="lb-bar" style="width:${Math.max(get(r)/max*100,0)}%"></div></div><div class="lb-val">${fmt(get(r))}</div></div>`;
+    return `<div class="lb-row"${me}><div class="lb-rank ${i<3?'top':''}">${i+1}</div><div class="lb-name">${esc(r.name)}<span class="tag">${esc(r.tier)}</span></div><div class="lb-bar-wrap"><div class="lb-bar" style="width:${Math.max(get(r)/max*100,0)}%"></div></div><div class="lb-val">${fmt(get(r))}</div></div>`;
   }).join("");
   $(target).innerHTML=html;
 }
@@ -2557,7 +2590,7 @@ async function planSave(){
   $("plan-saved").textContent="saving…";
   try{
     const j=await fetch(CONFIG.WEBAPP_URL,{method:"POST",body:JSON.stringify(body)}).then(r=>r.json());
-    if(j&&j.error==="unauthorized")throw new Error(authProblem());
+    if(j&&j.error==="unauthorized")throw new Error(authProblem(j.why));
     if(!j.ok)throw new Error(j.error||"save failed");
     $("plan-saved").textContent="saved ✓";
     await loadData();
@@ -2807,7 +2840,7 @@ async function loadHubCalendar(maxAge){
       try{
         j=await (await fetch(CONFIG.HUB_SYNC_URL,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},cache:"no-store",
           body:JSON.stringify(Object.assign({action:"read",_t:Date.now()},auth))})).json();
-        if(j&&j.error==="unauthorized")console.warn("hub feed: "+authProblem());
+        if(j&&j.error==="unauthorized")console.warn("hub feed: "+authProblem(j.why));
       }catch(e){j=null;}
       if(!j||!j.ok)j=null;
     }
@@ -3664,7 +3697,7 @@ async function loadSkills(force){
         if(j&&j.error==="unauthorized"){
           /* refused: say so, keep whatever this device holds, and still show
              the catalog (public). Nothing retries this on its own. */
-          SK_AUTH=authProblem(); SK_API=+j.api||0;
+          SK_AUTH=authProblem(j.why); SK_API=+j.api||0;
           skLoadLocal(scope);
           try{const c=await (await fetch(CONFIG.SKILLS_URL)).json();if(c&&c.ok)applyCatalog(c.catalog,c.catalogRev);}catch(e){}
         } else {
@@ -3853,7 +3886,7 @@ async function skSend(p,opts){
   }
   /* refused: the taps stay queued and on screen, the bar says why, and only
      the person pressing Try again sends them again */
-  if(j&&j.error==="unauthorized"){SK_AUTH=authProblem();skRestore(p,"unauthorized");return false;}
+  if(j&&j.error==="unauthorized"){SK_AUTH=authProblem(j.why);skRestore(p,"unauthorized");return false;}
   if(!j||!j.ok){skRestore(p,(j&&j.error)||"error");return false;}
   if(!j.version){skRestore(p,"no answer from the sheet");return false;}
   SK_AUTH="";
@@ -3956,7 +3989,7 @@ const skOnScreen=()=>REP_TAB==="skills"&&!$("view-rep").classList.contains("hidd
 function skBar(){
   const bar=$("sk-savebar"); if(!bar)return;
   if(!SK_BAR_FLOW&&bar.parentNode!==document.body)document.body.appendChild(bar);
-  const away=MODE==="locked"||MODE==="offline"||MODE==="gated"||MODE==="pending";
+  const away=MODE==="locked"||MODE==="offline"||MODE==="gated"||MODE==="refused"||MODE==="pending";
   const r=(!away&&skOnScreen())?skTarget():null;
   const failed=Object.keys(SK_PEND).map(id=>SK_PEND[id]).filter(p=>p.failed);
   const n=r?skPendCount(r.id):0;
@@ -4204,7 +4237,7 @@ async function catSave(msg){
     const j=await fetch(CONFIG.SKILLS_URL,{method:"POST",body:JSON.stringify(Object.assign(
       {action:"saveCatalog",catalog:SKILL_CATS,baseRev:CATALOG_REV,by:"coach"},snaAuth()))}).then(r=>r.json());
     /* kept on this device (skWriteLocalCatalog above); nothing retries it on its own */
-    if(j&&j.error==="unauthorized")return skSay("⚠ not saved — "+authProblem(),"err");
+    if(j&&j.error==="unauthorized")return skSay("⚠ not saved — "+authProblem(j.why),"err");
     if(j&&j.conflict){
       applyCatalog(j.catalog,j.catalogRev);
       skWriteLocalCatalog(); renderSkills();
@@ -4428,7 +4461,8 @@ function skShareUrl(repId,tab){
   const u=new URL(location.href);
   if(repId)u.searchParams.set("rep",repId);
   if(tab==="skills"||tab==="scripts")u.searchParams.set("tab",tab); else u.searchParams.delete("tab");
-  return u.pathname+u.search+u.hash;
+  const h=new URLSearchParams(u.hash.replace(/^#/,"").indexOf("=")>=0?u.hash.replace(/^#/,""):""); h.delete("k");
+  return u.pathname+u.search+(u.hash.indexOf("=")>=0?(h.toString()?"#"+h:""):u.hash);
 }
 function openRepSkills(repId){
   if(MODE!=="rep"){setView("rep");$("rep-select").value=repId;SK_VER=null;renderRep();}
@@ -4834,8 +4868,8 @@ function renderSkillsTeam(){
 
 /* ═══════════════ MODE CHROME + INIT ═══════════════ */
 function applyMode(){
-  const isRep=MODE==="rep", locked=MODE==="locked", offline=MODE==="offline", gated=MODE==="gated";
-  const away=locked||offline||gated;
+  const isRep=MODE==="rep", locked=MODE==="locked", offline=MODE==="offline", gated=MODE==="gated", refused=MODE==="refused";
+  const away=locked||offline||gated||refused;
   document.querySelector(".toggle").classList.toggle("hidden",isRep||away);
   /* The Team/Rep toggle owns which pane shows. This runs on every 60-second
      data refresh too, and it used to un-hide the team pane unconditionally in
@@ -4847,6 +4881,11 @@ function applyMode(){
   $("lockout").classList.toggle("hidden",!locked);
   $("offline").classList.toggle("hidden",!offline);
   $("gated").classList.toggle("hidden",!gated);
+  $("refused").classList.toggle("hidden",!refused);
+  if(refused){
+    $("refused-title").textContent=REP_PARAM&&!coachKey()?"This link needs replacing":"The coach key is needed";
+    $("refused-why").textContent=authProblem(AUTH_WHY);
+  }
   $("rep-select").classList.toggle("hidden",isRep);
   $("rep-name-lock").classList.toggle("hidden",!isRep);
   $("rep-team-block").classList.toggle("hidden",!isRep);
@@ -4873,7 +4912,7 @@ function renderAll(){
   LAST_PAINT=dataStamp();
   applyMode();
   skBar();                    // a page that just locked or went offline has no board to save
-  if(MODE==="locked"||MODE==="offline"||MODE==="gated")return;
+  if(MODE==="locked"||MODE==="offline"||MODE==="gated"||MODE==="refused")return;
   if(MODE==="rep"){
     renderRep();
     renderScriptsTab();
@@ -4911,21 +4950,22 @@ async function init(){
   if((MODE==="rep"||MODE==="admin")&&!DEMO_MODE)loadSkills().then(()=>{skTabCount();if(REP_TAB==="skills")renderSkills();});
   if(TAB_PARAM.indexOf("skill")===0){if(MODE!=="rep")setView("rep");setRepTab("skills");}
   else if(TAB_PARAM.indexOf("script")===0){if(MODE!=="rep")setView("rep");setRepTab("scripts");}
-  paneIn(MODE==="locked" ? $("lockout") : MODE==="offline" ? $("offline") : MODE==="gated" ? $("gated") : $("view-"+(MODE==="rep"?"rep":"team")));
+  paneIn(MODE==="locked" ? $("lockout") : MODE==="offline" ? $("offline") : MODE==="gated" ? $("gated") : MODE==="refused" ? $("refused") : $("view-"+(MODE==="rep"?"rep":"team")));
   if(!DEMO_MODE)setInterval(refreshTick,CONFIG.REFRESH_MS);
 }
 /* the offline screen's button: one immediate try, with the outcome said out loud */
 async function retryNow(){
   const btn=$("offline-retry");if(btn){btn.disabled=true;btn.textContent="Trying…";}
-  try{await refreshTick();}
+  try{await refreshTick(true);}
   finally{
     if(btn){btn.disabled=false;btn.textContent="Try again now";}
-    if(MODE!=="offline"&&MODE!=="locked"&&MODE!=="gated")paneIn($("view-"+(MODE==="rep"?"rep":"team")));
+    if(MODE!=="offline"&&MODE!=="locked"&&MODE!=="gated"&&MODE!=="refused")paneIn($("view-"+(MODE==="rep"?"rep":"team")));
   }
 }
 /* the timed refresh: reload the sheet, then repaint only if something changed */
-async function refreshTick(){
+async function refreshTick(manual){
   const was=MODE;
+  if(MODE==="refused"&&!manual)return;          // a refused credential is not retried every minute: it would only count against the attempt limit
   await loadData();
   if(was!=="rep"&&MODE==="rep")setView("rep"); // first successful load after offline/lockout
   if(dataStamp()===LAST_PAINT)return;          // same data, same day — leave the page exactly as it is
