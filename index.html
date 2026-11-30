@@ -2071,7 +2071,22 @@ function plannerTeam(){
 
 
 /* rep link for the admin board — how each mentee's personal URL is formed */
-const repLink=id=>location.origin+location.pathname+"?rep="+encodeURIComponent(id);
+/* the coach view's 🔗: a mentee's SIGNED link (SNA auth v2), minted by the check-in script
+   with this browser's coach key. An unsigned ?rep= link would only show the mentee a
+   "missing its key" screen, so the page never builds one to hand out. */
+async function copyRepLink(id,btn){
+  let url="";
+  try{
+    const j=await fetch(CONFIG.WEBAPP_URL,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},cache:"no-store",
+      body:JSON.stringify(Object.assign({action:"repLinks",repIds:[String(id)]},snaAuth()))}).then(r=>r.json());
+    const l=j&&j.ok&&(j.links||[])[0];
+    if(l&&l.url)url=l.url;
+  }catch(e){}
+  if(!url){btn.textContent="✗";btn.title="Couldn't make a signed link here: copy it from the hub's Mentees roster";return;}
+  try{await navigator.clipboard.writeText(url);btn.textContent="✓";}
+  catch(e){window.prompt("Their personal link (good for 120 days):",url);}
+  setTimeout(()=>{btn.textContent="🔗";},1200);
+}
 
 function setView(v){
   /* leaving a mentee's skillset for the team board: a correction is asked
@@ -3003,7 +3018,7 @@ function renderAdminCalls(){
     const b=callRowBits(cs);
     return `<div class="call-row ${b.cls}"><span class="st"></span>${r.name}`+
       `<span class="cr-lab">${b.lab}</span>`+
-      `<button class="linkbtn" title="copy ${r.name}'s personal dashboard link" onclick="navigator.clipboard.writeText(repLink('${r.id}')).then(()=>{this.textContent='✓';setTimeout(()=>this.textContent='🔗',1200)})">🔗</button></div>`;
+      `<button class="linkbtn" title="copy ${esc(r.name)}'s signed personal dashboard link" onclick="copyRepLink('${esc(r.id)}',this)">🔗</button></div>`;
   }).join("")+`</div>`;
   const feed=[...SURVEY_RAW].map(s=>({...s,t:ciParseDate(s.Timestamp)})).filter(s=>s.t)
     .sort((a,b)=>b.t-a.t).slice(0,8);

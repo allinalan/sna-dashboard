@@ -131,6 +131,13 @@ t("a refused credential clears what was shown, has its own screen, and is not re
   assert.ok(/id="refused"/.test(src) && /id="refused-why"/.test(src));
   assert.ok(/if\(MODE==="refused"&&!manual\)return;/.test(src));
 });
+t("the coach view's 🔗 copies a signed link from the check-in script, never a hand-built ?rep= link", () => {
+  assert.ok(!/const repLink=/.test(src), "the page still builds an unsigned rep link to hand out");
+  const i = src.indexOf("async function copyRepLink(");
+  assert.ok(i > 0);
+  const fn = src.slice(i, i + 700);
+  assert.ok(/action:"repLinks"/.test(fn) && /snaAuth\(\)/.test(fn) && /fetch\(CONFIG\.WEBAPP_URL,\{method:"POST"/.test(fn));
+});
 t("every link off the page leaves no Referer", () => {
   assert.ok(/<meta name="referrer" content="no-referrer">/.test(src));
 });
