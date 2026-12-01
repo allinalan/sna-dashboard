@@ -3,9 +3,12 @@
 // sna-dashboard, sna-master-hub and sharpninja: it finds whichever of the three
 // scripts sits next to it, pins the block's hash and a signature vector (so the
 // three copies can't drift apart), and checks every rule the block makes:
-// coach key strength and pauses, link versions, expiry, revocation, the
-// rotation window, cross-mentee isolation, and that a broken cache or registry
-// fails closed. Synthetic secrets and RepIDs only.
+// coach key strength, link versions, expiry, revocation, the rotation window,
+// cross-mentee isolation, that a broken cache or registry fails closed, and
+// (the lockout fix) that no amount of wrong guesses ever refuses a right
+// credential, while a wrong one never reaches the registry sheet. A mutation
+// check at the end runs the lockout cases against a block that still pauses
+// and expects them to fail. Synthetic secrets and RepIDs only.
 "use strict";
 const assert = require("assert");
 const crypto = require("crypto");
@@ -19,7 +22,7 @@ const m = SRC.match(/\/\*SNA_AUTH_BEGIN\*\/[\s\S]*?\/\*SNA_AUTH_END\*\//);
 if(!m){ console.error("FAIL: no SNA_AUTH block in " + path.basename(GS)); process.exit(1); }
 const BLOCK = m[0];
 /* change the block in all three repos, then this hash in all three tests */
-const BLOCK_SHA256 = "ed9e8691c85576bc257ebd76959b78221d0ba6dec453e0414a546e4d47e5366f";
+const BLOCK_SHA256 = "9dbadea15f2ee4beee74260d65a352f01bcde8086857592f3798eb8948bd32ba";
 
 const COACH = "Zq8-tV3xR_mK2pL7wN4bY9c";               // 23 characters, invented
 const SECRET = "sna-test-secret-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
@@ -31,11 +34,13 @@ const sig = (secret, id, v, e) => b64u(crypto.createHmac("sha256", secret).updat
 const tok = (id, v, e, secret) => v + "." + e + "." + sig(secret || SECRET, id, v, e);
 
 /* fakes: Script Properties, a script cache with expiry, one registry sheet, the
-   slice of Utilities the block uses, and a clock */
-function world(opts){
+   slice of Utilities the block uses, a clock, and the execution log (console).
+   `block` replaces the pinned text (the mutation check only). */
+function world(opts, block){
   const o = opts || {};
   const st = {now:Date.parse(o.now || "2026-11-30T18:00:00Z"), props:Object.assign({COACH_KEY:COACH, REP_LINK_SECRET:SECRET, REP_LINK_REGISTRY_ID:"reg1"}, o.props || {}),
-              cache:new Map(), cacheDown:false, reg:o.reg || [["RepID", "Version", "Revoked", "UpdatedAt", "UpdatedBy", "Note"]], regReads:0, regDown:false};
+              cache:new Map(), cacheDown:false, reg:o.reg || [["RepID", "Version", "Revoked", "UpdatedAt", "UpdatedBy", "Note"]], regReads:0, regOpens:0, regDown:false,
+              logs:[]};
   const signed = buf => Array.from(buf, b => (b > 127 ? b - 256 : b));
   const asBuf = v => (typeof v === "string" ? Buffer.from(v, "utf8") : Buffer.from(v.map(b => b & 255)));
   const Utilities = {
@@ -58,6 +63,7 @@ function world(opts){
     getRange:(r, c, nr, nc) => ({getValues:() => { st.regReads++; return Array.from({length:nr}, (_, i) => Array.from({length:nc}, (_, j) => { const v = (st.reg[r - 1 + i] || [])[c - 1 + j]; return v === undefined ? "" : v; })); }})
   };
   const SpreadsheetApp = {openById:id => {
+    st.regOpens++;
     if(st.regDown) throw new Error("Service Spreadsheets failed");
     if(id !== "reg1") throw new Error("No spreadsheet with that id.");
     return {getSheetByName:n => (n === "RepLinks" ? sheet : null)};
@@ -67,9 +73,11 @@ function world(opts){
     constructor(...a){ if(a.length === 0) super(st.now); else super(...a); }
     static now(){ return st.now; }
   }
-  const names = ["Utilities", "PropertiesService", "CacheService", "SpreadsheetApp", "Date"];
-  const api = new Function(...names, BLOCK + "\n;return {caller_, authWhy_, mintLink_, coachKey_, linkSecrets_, linkRegistry_, authDay_, authSetupNotes_, AUTH};")
-    (Utilities, PropertiesService, CacheService, SpreadsheetApp, FakeDate);
+  const log = (...a) => { st.logs.push(a.map(String).join(" ")); };
+  const consoleFake = {log, info:log, warn:log, error:log};
+  const names = ["Utilities", "PropertiesService", "CacheService", "SpreadsheetApp", "Date", "console", "Logger"];
+  const api = new Function(...names, (block || BLOCK) + "\n;return {caller_, authWhy_, mintLink_, coachKey_, linkSecrets_, linkRegistry_, authDay_, authSetupNotes_, authFailCount_, AUTH};")
+    (Utilities, PropertiesService, CacheService, SpreadsheetApp, FakeDate, consoleFake, {log});
   api.st = st;
   api.day = () => Math.floor(st.now / DAY);
   api.who = body => { const w = api.caller_(body); return w ? w.role + (w.repId ? ":" + w.repId : "") : "none:" + api.authWhy_(); };
@@ -110,24 +118,6 @@ const cases = [
       assert.strictEqual(w.coachKey_(), "");
       assert.strictEqual(w.who({key:weak || "x"}), "none:not_configured", JSON.stringify(weak));
     }
-  }],
-  ["20 different wrong coach keys pause coach access for everyone for 15 minutes, then it comes back", () => {
-    const w = world();
-    for(let i = 0; i < 20; i++) w.who({key:"wrong-key-number-" + i + "-xxxxxx"});
-    assert.strictEqual(w.who({key:COACH}), "none:locked");
-    w.later(16 * 60000);
-    assert.strictEqual(w.who({key:COACH}), "coach");
-  }],
-  ["one stale key sent again and again is one failure, not a lockout", () => {
-    const w = world();
-    for(let i = 0; i < 200; i++) w.who({key:"the-old-coach-key-from-last-month"});
-    assert.strictEqual(w.who({key:COACH}), "coach");
-  }],
-  ["a cache that is down never locks anyone out (the key check still decides)", () => {
-    const w = world();
-    w.st.cacheDown = true;
-    for(let i = 0; i < 30; i++) w.who({key:"wrong-" + i + "-xxxxxxxxxxxxxxxxxx"});
-    assert.strictEqual(w.who({key:COACH}), "coach");
   }],
   ["a link is bound to its RepID: another mentee's token, or the RepID in another case, is refused", () => {
     const w = world();
@@ -232,18 +222,11 @@ const cases = [
       assert.strictEqual(w.who({rep:"r01", k:tok("r01", 1, w.day() + 5, SECRET)}), "none:link_invalid", String(until));
     }
   }],
-  ["10 different bad links for one RepID pause that RepID only, and say so", () => {
-    const w = world();
-    const e = w.day() + 5;
-    for(let i = 0; i < 10; i++) w.who({rep:"r01", k:"1." + e + "." + ("A" + i).padEnd(32, "Q")});
-    assert.strictEqual(w.who({rep:"r01", k:tok("r01", 1, e)}), "none:locked");
-    assert.strictEqual(w.who({rep:"r02", k:tok("r02", 1, e)}), "rep:r02");
-    w.later(16 * 60000);
-    assert.strictEqual(w.who({rep:"r01", k:tok("r01", 1, e)}), "rep:r01");
-  }],
-  ["a genuine but expired or replaced link is not counted as an attack", () => {
+  ["a genuine but expired or replaced link is not counted as a wrong guess", () => {
     const w = world({reg:[["RepID", "Version", "Revoked"], ["r01", 5, ""]]});
     for(let i = 1; i < 5; i++) for(let j = 0; j < 5; j++) w.who({rep:"r01", k:tok("r01", i, w.day() + j)});
+    w.who({rep:"r01", k:tok("r01", 5, w.day() - 3)});
+    assert.strictEqual(w.authFailCount_("rep"), 0);
     assert.strictEqual(w.who({rep:"r01", k:tok("r01", 5, w.day() + 5)}), "rep:r01");
   }],
   ["setup notes name the missing pieces, never a value", () => {
@@ -253,10 +236,114 @@ const cases = [
     assert.ok(!notes.includes("pw123"));
     assert.deepStrictEqual(world().authSetupNotes_(), []);
   }],
-  ["nothing in the block writes a log", () => {
-    assert.ok(!/Logger\.log|console\.(log|warn|error|info)/.test(BLOCK));
+];
+
+/* ── the lockout fix (2026-11-30): wrong guesses never refuse a right credential ──
+   Each case takes the world maker, so the mutation check after them can run the
+   same cases against a block that still pauses, and expect every one to fail. */
+const JUNK_KEY = i => "wrong-coach-key-" + i + "-" + "x".repeat(12);
+const FORGED = (i, e) => "1." + e + "." + ("F" + i).padEnd(32, "Q");
+const lockoutCases = [
+  ["25 different wrong coach keys, then the right key is accepted at once (no pause, no wait)", mk => {
+    const w = mk();
+    for(let i = 0; i < 25; i++) assert.strictEqual(w.who({key:JUNK_KEY(i)}), "none:coach_key_invalid");
+    assert.strictEqual(w.who({key:COACH}), "coach");
+    assert.strictEqual(w.who({key:JUNK_KEY(99)}), "none:coach_key_invalid");     // and a wrong one is still just wrong
+    assert.strictEqual(w.who({key:COACH}), "coach");
+  }],
+  ["200 sends of one stale key, then the right key works", mk => {
+    const w = mk();
+    for(let i = 0; i < 200; i++) w.who({key:"the-old-coach-key-from-last-month"});
+    assert.strictEqual(w.who({key:COACH}), "coach");
+  }],
+  ["12 forged links for one RepID, then that mentee's right link works, and so does everyone else's", mk => {
+    const w = mk();
+    const e = w.day() + 5;
+    for(let i = 0; i < 12; i++) assert.strictEqual(w.who({rep:"r01", k:FORGED(i, e)}), "none:link_invalid");
+    assert.strictEqual(w.who({rep:"r01", k:tok("r01", 1, e)}), "rep:r01");
+    assert.strictEqual(w.who({rep:"r02", k:tok("r02", 1, e)}), "rep:r02");
+  }],
+  ["a flood of junk (60 wrong keys, 60 forged links over 30 RepIDs) changes no right caller's answer", mk => {
+    const w = mk();
+    const e = w.day() + 5;
+    for(let i = 0; i < 60; i++){ w.who({key:JUNK_KEY(i)}); w.who({rep:"r" + (i % 30), k:FORGED(i, e)}); }
+    assert.strictEqual(w.who({key:COACH}), "coach");
+    for(let i = 0; i < 30; i++) assert.strictEqual(w.who({rep:"r" + i, k:tok("r" + i, 1, e)}), "rep:r" + i);
   }],
 ];
+for(const [name, fn] of lockoutCases) cases.push([name, () => fn(o => world(o))]);
+
+cases.push(
+  ["a wrong key, a forged, malformed or out-of-policy token never opens the registry sheet", () => {
+    const w = world();
+    const e = w.day() + 5;
+    w.who({key:JUNK_KEY(1)});
+    w.who({rep:"r01", k:FORGED(1, e)});
+    w.who({rep:"r01", k:tok("r01", 1, e, OTHER)});                    // signed with another secret
+    w.who({rep:"r01", k:"1.2.3"});
+    w.who({rep:"bad id!", k:tok("r01", 1, e)});
+    w.who({rep:"r01", k:tok("r01", 1, w.day() - 1)});                 // genuine but expired: refused before the registry too
+    w.who({rep:"r01", k:tok("r01", 1, w.day() + 400)});               // genuine signature, lifetime past the policy
+    assert.strictEqual(w.st.regOpens, 0);
+    assert.strictEqual(w.st.regReads, 0);
+    assert.strictEqual(w.who({rep:"r01", k:tok("r01", 1, e)}), "rep:r01");   // the right link is the first to read it
+    assert.strictEqual(w.st.regOpens, 1);
+  }],
+  ["wrong guesses are counted per kind (telemetry), in three cache entries at most, whatever was sent", () => {
+    const w = world();
+    const e = w.day() + 5;
+    for(let i = 0; i < 7; i++) w.who({key:JUNK_KEY(i)});
+    for(let i = 0; i < 40; i++) w.who({rep:"r" + i, k:FORGED(i, e)});
+    assert.strictEqual(w.authFailCount_("coach"), 7);
+    assert.strictEqual(w.authFailCount_("rep"), 40);
+    assert.ok([...w.st.cache.keys()].filter(k => /^authfail/.test(k)).length <= 3);
+    w.who({key:COACH}); w.who({rep:"r01", k:tok("r01", 1, e)});
+    assert.strictEqual(w.authFailCount_("coach"), 7);                 // a right credential counts nothing
+    w.later(16 * 60000);
+    assert.strictEqual(w.authFailCount_("coach"), 0);                 // gone AUTH.failWindowS after the last one
+  }],
+  ["reaching warnAt writes one line to the execution log, with nothing a caller sent in it", () => {
+    const w = world();
+    for(let i = 0; i < 45; i++) w.who({key:JUNK_KEY(i)});
+    assert.strictEqual(w.st.logs.length, 1);
+    assert.ok(/^SNA auth: 20 wrong coach credentials within 15 minutes/.test(w.st.logs[0]), w.st.logs[0]);
+    assert.ok(!/wrong-coach-key|x{6}/.test(w.st.logs[0]));
+  }],
+  ["a cache that is down changes no answer (the checks decide; nothing is counted)", () => {
+    const w = world();
+    w.st.cacheDown = true;
+    for(let i = 0; i < 30; i++) assert.strictEqual(w.who({key:JUNK_KEY(i)}), "none:coach_key_invalid");
+    assert.strictEqual(w.who({key:COACH}), "coach");
+    assert.strictEqual(w.authFailCount_("coach"), 0);
+  }],
+  ["no 'locked' anywhere: the block has no pause and no reason by that name", () => {
+    assert.ok(!/locked/i.test(BLOCK.replace(/\/\*[\s\S]*?\*\//g, "")), "the code still says locked");
+    assert.ok(!/authLocked_|failMax/.test(BLOCK));
+  }],
+  ["the block's only log line is the count warning: no credential, token, key or RepID can reach a log", () => {
+    const code = BLOCK.replace(/\/\*[\s\S]*?\*\//g, "");
+    assert.ok(!/Logger\.log/.test(code));
+    const calls = code.match(/console\.\w+\([\s\S]*?\);/g) || [];
+    assert.strictEqual(calls.length, 1, calls.join(" | "));
+    assert.ok(/^console\.warn\('SNA auth: ' \+ n \+ ' wrong ' \+ kind \+/.test(calls[0]), calls[0]);
+    assert.ok(!/body|presented|\bk\b|key\b|secret|\bid\b/.test(calls[0].replace(/'[^']*'/g, "")), calls[0]);
+  }],
+  ["mutation: the same lockout cases FAIL against a block that still pauses after wrong guesses (the old behaviour)", () => {
+    const coachPause = "if (typeof body.key === 'string' && body.key !== '' && sameText_(body.key, want)) return true;";
+    const repPause = "var secrets = linkSecrets_();\n  if (!secrets.length) { AUTH_WHY = 'not_configured'; return ''; }\n  var good";
+    assert.strictEqual(BLOCK.split(coachPause).length, 2);
+    assert.strictEqual(BLOCK.split(repPause).length, 2);
+    const paused = BLOCK
+      .replace(coachPause, "if (authFailCount_('coach') >= 20) { AUTH_WHY = 'locked'; return false; }\n  " + coachPause)
+      .replace(repPause, "if (authFailCount_('rep') >= 10) { AUTH_WHY = 'locked'; return ''; }\n  " + repPause);
+    for(const [name, fn] of lockoutCases){
+      let failedHere = false;
+      try{ fn(o => world(o, paused)); }catch(e){ failedHere = true; }
+      assert.ok(failedHere, "the lockout case passed against a pausing block: " + name);
+    }
+    assert.strictEqual(world({}, paused).who({key:COACH}), "coach");   // the mutant is otherwise a working block
+  }]
+);
 
 let failed = 0;
 for(const [name, fn] of cases){

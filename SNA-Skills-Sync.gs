@@ -269,20 +269,30 @@ function repLinks_(body) {
      REP_LINK_REGISTRY_ID         the private "SNA Rep Links" spreadsheet
    Anything missing or too weak fails closed: no coach, no mentee.
 
-   Wrong guesses are counted in CacheService: AUTH.failMax.coach wrong coach
-   keys within AUTH.failWindowS pause ALL coach-key checks for that long, and
-   AUTH.failMax.rep bad links for one RepID pause that RepID (and the check-in
-   script's feed key has its own counter, AUTH.failMax.feed). Only DIFFERENT
-   wrong values count (a browser that keeps sending one stale key is one
-   failure, not a lockout). A pause refuses the right credential too (that is
-   what makes it a limit), and it says so. No credential, token or key is
-   ever written to a log or a sheet. */
+   A RIGHT CREDENTIAL IS ALWAYS ACCEPTED, whatever wrong ones came before it
+   (the lockout fix, 2026-11-30). Wrong guesses used to pause the check for
+   everyone of that kind, which let anyone switch off every coach, one
+   mentee's links or the Mac jobs' feed key by sending junk. Now:
+   - what bounds an unauthenticated request is the ORDER of the checks: the
+     cheap ones first (the shape of the key or token, the constant-time key
+     compare, the link's HMAC, its dates), and the registry sheet only for a
+     link whose signature is already good. A wrong key or a forged link reads
+     no sheet and writes none.
+   - wrong guesses are COUNTED, never used to refuse: one CacheService number
+     per kind (coach, rep, feed), kept AUTH.failWindowS after the last one.
+     Reaching AUTH.warnAt[kind] writes one line to the script's execution log
+     (the kind and the count, nothing a caller sent). A wrong value is never
+     remembered and refused from memory: after a rotation, or a key changed
+     in one script before another, yesterday's wrong value is today's right
+     one.
+   No credential, token or key is ever written to a log, a sheet or the
+   cache. */
 var AUTH = {
   coachProp: 'COACH_KEY', secretProp: 'REP_LINK_SECRET', prevProp: 'REP_LINK_SECRET_PREV',
   prevUntilProp: 'REP_LINK_SECRET_PREV_UNTIL', registryProp: 'REP_LINK_REGISTRY_ID',
   registryTab: 'RepLinks', registryHead: ['RepID', 'Version', 'Revoked', 'UpdatedAt', 'UpdatedBy', 'Note'],
   minCoach: 22, minCoachDistinct: 10, minSecret: 43, sigLen: 32, linkDays: 120, regCacheS: 60,
-  failMax: { coach: 20, rep: 10, feed: 20 }, failWindowS: 900,
+  warnAt: { coach: 20, rep: 50, feed: 20 }, failWindowS: 900,
   repIdRe: /^[A-Za-z0-9_.-]{1,40}$/,
   tokenRe: /^([1-9][0-9]{0,5})\.([0-9]{5,6})\.([A-Za-z0-9_-]{32})$/,
   dashboard: 'https://allinalan.github.io/sna-dashboard/'
@@ -297,16 +307,14 @@ function caller_(body) {
   if (hasKey && isCoach_(body)) return { role: 'coach' };
   var hasLink = typeof body.rep === 'string' && body.rep !== '' && typeof body.k === 'string' && body.k !== '';
   if (hasLink) {
-    var why = AUTH_WHY;
     var rep = verifiedRep_(body);
     if (rep) { AUTH_WHY = ''; return { role: 'rep', repId: rep }; }
-    if (why === 'locked') AUTH_WHY = why;               // a paused coach key is the louder news
     return null;
   }
   if (!AUTH_WHY) AUTH_WHY = 'no_credential';
   return null;
 }
-/* no_credential · coach_key_invalid · link_invalid · link_replaced · link_expired · locked · not_configured */
+/* no_credential · coach_key_invalid · link_invalid · link_replaced · link_expired · not_configured */
 function authWhy_() { return AUTH_WHY || 'no_credential'; }
 
 function authProps_() { return PropertiesService.getScriptProperties(); }
@@ -321,32 +329,32 @@ function coachKey_() {
 function isCoach_(body) {
   var want = coachKey_();
   if (!want) { AUTH_WHY = 'not_configured'; return false; }
-  if (authLocked_('coach')) { AUTH_WHY = 'locked'; return false; }
   if (typeof body.key === 'string' && body.key !== '' && sameText_(body.key, want)) return true;
-  authFail_('coach', '', body.key);
+  authFail_('coach');
   AUTH_WHY = 'coach_key_invalid';
   return false;
 }
 
-/* the RepID a (rep, k) pair proves, or '' (AUTH_WHY then says why) */
+/* the RepID a (rep, k) pair proves, or '' (AUTH_WHY then says why). The
+   cheap checks come first; the registry is read only for a link whose
+   signature is good and whose dates are inside the policy. */
 function verifiedRep_(body) {
   var id = String(body.rep || '').trim(), k = String(body.k || '').trim();
   var m = AUTH.tokenRe.exec(k);
   if (!AUTH.repIdRe.test(id) || !m) { AUTH_WHY = 'link_invalid'; return ''; }
   var v = Number(m[1]), e = Number(m[2]), sig = m[3];
-  if (authLocked_('rep', id)) { AUTH_WHY = 'locked'; return ''; }
   var secrets = linkSecrets_();
   if (!secrets.length) { AUTH_WHY = 'not_configured'; return ''; }
   var good = false;
   for (var i = 0; i < secrets.length; i++) if (sameText_(sig, linkSig_(secrets[i], id, v, e))) good = true;
-  if (!good) { authFail_('rep', id, k); AUTH_WHY = 'link_invalid'; return ''; }
+  if (!good) { authFail_('rep'); AUTH_WHY = 'link_invalid'; return ''; }
+  var today = authDay_();
+  if (today > e) { AUTH_WHY = 'link_expired'; return ''; }
+  if (e > today + AUTH.linkDays + 1) { AUTH_WHY = 'link_invalid'; return ''; }
   var st = linkState_(id);
   if (!st) { AUTH_WHY = 'not_configured'; return ''; }
   if (st.off || v > st.v) { AUTH_WHY = 'link_invalid'; return ''; }
   if (v < st.v) { AUTH_WHY = 'link_replaced'; return ''; }
-  var today = authDay_();
-  if (today > e) { AUTH_WHY = 'link_expired'; return ''; }
-  if (e > today + AUTH.linkDays + 1) { AUTH_WHY = 'link_invalid'; return ''; }
   return id;
 }
 
@@ -411,21 +419,21 @@ function mintLink_(repId) {
            url: AUTH.dashboard + '?rep=' + encodeURIComponent(id) + '#k=' + k };
 }
 
-/* failed-attempt counters (CacheService). A cache that can't be reached
-   never locks anyone out: the checks above still decide. */
-function authFailKey_(kind, id) { return 'authfail:' + kind + (id ? ':' + String(id).toLowerCase() : ''); }
-function authLocked_(kind, id) {
-  try { return Number(CacheService.getScriptCache().get(authFailKey_(kind, id)) || 0) >= AUTH.failMax[kind]; }
-  catch (err) { return false; }
+/* wrong guesses, counted (CacheService): telemetry only. Nothing reads these
+   to refuse anyone, so a cache that is down or full changes no answer. One
+   number per kind, whatever was sent, so junk can't fill the cache. */
+function authFailKey_(kind) { return 'authfail:' + kind; }
+function authFailCount_(kind) {
+  try { return Number(CacheService.getScriptCache().get(authFailKey_(kind)) || 0); }
+  catch (err) { return 0; }
 }
-function authFail_(kind, id, presented) {
+function authFail_(kind) {
   try {
-    var c = CacheService.getScriptCache(), key = authFailKey_(kind, id);
-    var d = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(presented), Utilities.Charset.UTF_8);
-    var seen = key + ':' + Utilities.base64EncodeWebSafe(d).slice(0, 12);   // 72 bits of a WRONG value's hash, 15 minutes
-    if (c.get(seen)) return;
-    c.put(seen, '1', AUTH.failWindowS);
-    c.put(key, String(Number(c.get(key) || 0) + 1), AUTH.failWindowS);
+    var c = CacheService.getScriptCache(), key = authFailKey_(kind), n = Number(c.get(key) || 0) + 1;
+    c.put(key, String(n), AUTH.failWindowS);
+    if (n === AUTH.warnAt[kind])
+      console.warn('SNA auth: ' + n + ' wrong ' + kind + ' credentials within ' + Math.round(AUTH.failWindowS / 60) +
+                   ' minutes of each other (counted only; every right credential is still accepted)');
   } catch (ignore) {}
 }
 /* compares two strings in time that doesn't depend on where they differ:
