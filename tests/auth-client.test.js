@@ -90,13 +90,20 @@ t("what a refusal says depends on who was refused and the script's reason", () =
   assert.ok(/missing its key/.test(page("?rep=r07").authProblem("link_invalid")));
   assert.ok(/expired/.test(rep.authProblem("link_expired")));
   assert.ok(/newer link/.test(rep.authProblem("link_replaced")));
-  assert.ok(/15 minutes/.test(rep.authProblem("locked")));
   assert.ok(/new personal link/.test(rep.authProblem("link_invalid")));
   assert.ok(/new personal link/.test(rep.authProblem(undefined)));
   const local = store(); local.setItem("sna_coach_key", "x");
   assert.ok(/coach key was refused/.test(page("", "", {local}).authProblem("coach_key_invalid")));
-  assert.ok(/paused/.test(page("", "", {local}).authProblem("locked")));
   assert.ok(/Enter the coach key/.test(page("").authProblem("no_credential")));
+});
+t("nobody is told they are shut out by other people's wrong tries (the lockout fix): 'locked' only means an old script", () => {
+  const local = store(); local.setItem("sna_coach_key", "x");
+  const repMsg = page("?rep=r07", "#k=" + K).authProblem("locked"), coachMsg = page("", "", {local}).authProblem("locked");
+  for(const msg of [repMsg, coachMsg]){
+    assert.ok(!/too many|repeated|15 minutes|paused|wait/i.test(msg), msg);
+  }
+  assert.ok(/try again later|text Alan/i.test(repMsg), repMsg);
+  assert.ok(/before the lockout fix/.test(coachMsg) && /key was kept/.test(coachMsg), coachMsg);
 });
 t("no message repeats the token, the RepID or the key", () => {
   const local = store(); local.setItem("sna_coach_key", "coach-key-value-xyz");

@@ -1393,17 +1393,20 @@ function snaAuth(){
   return key?{key}:{};
 }
 /* what to tell the person when a script says "unauthorized". why is the
-   script's one word for it (the SNA auth block's authWhy_). */
+   script's one word for it (the SNA auth block's authWhy_). Nobody is ever
+   told they are refused because of other people's wrong tries: the scripts
+   accept a right link or key whatever came before it (the lockout fix). The
+   'locked' branches only cover a script deployed before that fix. */
 function authProblem(why){
   if(REP_PARAM&&!coachKey()){
     if(!REP_SIG||why==="no_credential")return "This link is missing its key, so it can't load your dashboard. Open the newest link Alan texted you, or text Alan for your personal link.";
     if(why==="link_expired")return "This link has expired. Open the newest link Alan texted you, or text Alan for a new one.";
     if(why==="link_replaced")return "A newer link was sent to you, so this one is retired. Open the newest link Alan texted you.";
-    if(why==="locked")return "Too many tries with this link just now. Wait 15 minutes, then try again.";
+    if(why==="locked")return "The dashboard couldn't check your link just now. Try again later, or text Alan.";
     if(why==="not_configured")return "The dashboard can't check links right now. Try again later, or text Alan.";
     return "This link isn't accepted any more. Text Alan for your new personal link.";
   }
-  if(why==="locked")return "Coach access is paused for 15 minutes after repeated wrong coach keys. Try again after that.";
+  if(why==="locked")return "This script is a version from before the lockout fix and refused the coach key without checking it. The key was kept; deploy the script's current version.";
   if(why==="not_configured")return "The coach key isn't set up in the script yet (Script Properties).";
   return coachKey()
     ?"The coach key was refused. Re-enter it on the hub's Mentees tab, then reload."

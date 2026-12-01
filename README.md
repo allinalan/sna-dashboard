@@ -243,9 +243,16 @@ properties; names here, values only there) hold the secrets:
   VersionID, CreatedAt, ClosesAt, Campaign, Self, Focus, UpdatedAt` only.
 - **Anyone** gets the catalog (GET). Everything else is
   `{"ok":false,"error":"unauthorized","why":<reason>}`: `no_credential`,
-  `link_invalid`, `link_replaced`, `link_expired`, `locked` (too many wrong
-  tries: 15 minutes), `coach_key_invalid` or `not_configured`. The page says
-  each in words, and the ratings tapped stay on the device.
+  `link_invalid`, `link_replaced`, `link_expired`, `coach_key_invalid` or
+  `not_configured`. The page says each in words, and the ratings tapped stay on
+  the device.
+- **Wrong guesses never shut out a right caller** (the lockout fix, 2026-11-30).
+  A right coach key or link is accepted whatever wrong ones came before it. A
+  wrong key or a forged link is turned away by the cheap checks (shape, the
+  constant-time compare, the HMAC, the dates) and reads no sheet; the registry
+  is read only for a link whose signature is good. Wrong guesses are counted per
+  kind in CacheService for 15 minutes (telemetry), and the 20th wrong coach key
+  (50th forged link) in a row writes one line to the script's execution log.
 - Links come from the coach-only `repLinks` action (here, in the hub sync script, or
   in the check-in script, which the Mac jobs ask with their feed key). Nothing in this
   repo contains one.
