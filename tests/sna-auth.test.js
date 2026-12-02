@@ -1,30 +1,38 @@
 // node tests/sna-auth.test.js   (sharpninja: node appsscript/tests/sna-auth.test.js)
 // The SNA auth v2 block, run on its own under node. THIS FILE IS THE SAME TEXT in
-// sna-dashboard, sna-master-hub and sharpninja: it finds whichever of the three
-// scripts sits next to it, pins the block's hash and a signature vector (so the
-// three copies can't drift apart), and checks every rule the block makes:
-// coach key strength, link versions, expiry, revocation, the rotation window,
-// cross-mentee isolation, that a broken cache or registry fails closed, and
-// (the lockout fix) that no amount of wrong guesses ever refuses a right
-// credential, while a wrong one never reaches the registry sheet. A mutation
-// check at the end runs the lockout cases against a block that still pauses
-// and expects them to fail. Synthetic secrets and RepIDs only.
+// sna-dashboard, sna-master-hub and sharpninja: it finds whichever of the scripts
+// sits next to it (and SNA-Money.gs, the fourth copy, where it is there too), pins
+// the block's hash, a signature vector and a coach-key fingerprint vector (so the
+// copies can't drift apart, and the guided script hashes keys the same way), and
+// checks every rule the block makes: a key per coach (names, revoke, rotate, the
+// old shared key until it is deleted, malformed or duplicate entries), the key
+// strength floor, link versions, expiry, revocation, the rotation window,
+// cross-mentee isolation, that a broken cache or registry fails closed, and (the
+// lockout fix) that no amount of wrong guesses ever refuses a right credential,
+// while a wrong one never reaches the registry sheet. A mutation check at the end
+// runs the lockout cases against a block that still pauses and expects them to
+// fail. Synthetic secrets, keys and RepIDs only.
 "use strict";
 const assert = require("assert");
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 
+const blockOf = file => {
+  const src = fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n");
+  const found = src.match(/\/\*SNA_AUTH_BEGIN\*\/[\s\S]*?\/\*SNA_AUTH_END\*\//);
+  return found ? found[0] : null;
+};
 const GS = ["../SNA-Skills-Sync.gs", "../SharpNinja-Hub-Sync.gs", "../SharpNinja-Setup.gs"]
   .map(p => path.join(__dirname, p)).find(p => fs.existsSync(p));
-const SRC = fs.readFileSync(GS, "utf8").replace(/\r\n/g, "\n");
-const m = SRC.match(/\/\*SNA_AUTH_BEGIN\*\/[\s\S]*?\/\*SNA_AUTH_END\*\//);
-if(!m){ console.error("FAIL: no SNA_AUTH block in " + path.basename(GS)); process.exit(1); }
-const BLOCK = m[0];
-/* change the block in all three repos, then this hash in all three tests */
-const BLOCK_SHA256 = "9dbadea15f2ee4beee74260d65a352f01bcde8086857592f3798eb8948bd32ba";
+const BLOCK = blockOf(GS);
+if(!BLOCK){ console.error("FAIL: no SNA_AUTH block in " + path.basename(GS)); process.exit(1); }
+/* the other scripts in this repo that must carry the same block (SNA Money in sna-master-hub) */
+const SIBLINGS = ["../SNA-Money.gs"].map(p => path.join(__dirname, p)).filter(p => fs.existsSync(p));
+/* change the block in all four scripts (three repos), then this hash in all three tests */
+const BLOCK_SHA256 = "bfc798f10df6ec09d6c4e989e0cedbc6cd0f0b20c82eb745f0bba2d8262c9bd4";
 
-const COACH = "Zq8-tV3xR_mK2pL7wN4bY9c";               // 23 characters, invented
+const COACH = "Zq8-tV3xR_mK2pL7wN4bY9c";               // 23 characters, invented: the old shared key
 const SECRET = "sna-test-secret-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const OTHER = "sna-test-secret-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
 const DAY = 86400000;
@@ -32,6 +40,11 @@ const b64u = buf => buf.toString("base64").replace(/\+/g, "-").replace(/\//g, "_
 /* the signature, computed here independently of the block */
 const sig = (secret, id, v, e) => b64u(crypto.createHmac("sha256", secret).update("sna-link-v2|" + id + "|" + v + "|" + e).digest()).slice(0, 32);
 const tok = (id, v, e, secret) => v + "." + e + "." + sig(secret || SECRET, id, v, e);
+/* a coach key's fingerprint, computed here independently of the block */
+const fp = key => crypto.createHash("sha256").update("sna-coach-key|" + key, "utf8").digest("hex");
+/* invented per-coach keys, each 24 characters with 10+ different ones */
+const ALAN = "aLn7-Qx2wE9rT4yU8iO3pZk1", BEN = "bEn5_Hj8kL2mN6bV9cX4zS7d", MAC = "mAc3-Pq6wR1tY5uI0oP8aS2d";
+const ALL = () => JSON.stringify({Alan:fp(ALAN), "Alan:mac":fp(MAC), Ben:fp(BEN)});
 
 /* fakes: Script Properties, a script cache with expiry, one registry sheet, the
    slice of Utilities the block uses, a clock, and the execution log (console).
@@ -76,18 +89,21 @@ function world(opts, block){
   const log = (...a) => { st.logs.push(a.map(String).join(" ")); };
   const consoleFake = {log, info:log, warn:log, error:log};
   const names = ["Utilities", "PropertiesService", "CacheService", "SpreadsheetApp", "Date", "console", "Logger"];
-  const api = new Function(...names, (block || BLOCK) + "\n;return {caller_, authWhy_, mintLink_, coachKey_, linkSecrets_, linkRegistry_, authDay_, authSetupNotes_, authFailCount_, AUTH};")
+  const api = new Function(...names, (block || BLOCK) + "\n;return {caller_, authWhy_, mintLink_, coachCreds_, coachHash_, strongKey_, signBy_, authStatus_, linkSecrets_, linkRegistry_, authDay_, authSetupNotes_, authFailCount_, AUTH};")
     (Utilities, PropertiesService, CacheService, SpreadsheetApp, FakeDate, consoleFake, {log});
   api.st = st;
   api.day = () => Math.floor(st.now / DAY);
   api.who = body => { const w = api.caller_(body); return w ? w.role + (w.repId ? ":" + w.repId : "") : "none:" + api.authWhy_(); };
+  /* the coach's name and which key it was: "coach:Alan@Alan:mac"; the old shared key is "coach:@COACH_KEY" */
+  api.whom = key => { const w = api.caller_({key}); return w ? w.role + ":" + w.coach + "@" + w.cred : "none:" + api.authWhy_(); };
   api.later = ms => { st.now += ms; };
   return api;
 }
 
 const cases = [
-  ["the block is the pinned text (the same in all three scripts)", () => {
+  ["the block is the pinned text (the same in all four scripts)", () => {
     assert.strictEqual(crypto.createHash("sha256").update(BLOCK).digest("hex"), BLOCK_SHA256);
+    for(const s of SIBLINGS) assert.strictEqual(blockOf(s), BLOCK, path.basename(s) + " carries a different SNA_AUTH block");
   }],
   ["the signature matches a fixed vector: one message, one key, one answer everywhere", () => {
     assert.strictEqual(sig("sna-test-vector-secret-0000000000000000000000000", "r07", 3, 20500), "XoOpcbJyyXCKmO4MqoChUmFzk2pVSqjl");
@@ -115,7 +131,7 @@ const cases = [
   ["a weak COACH_KEY turns coach access off instead of letting it in", () => {
     for(const weak of ["", "short-key", "aaaaaaaaaaaaaaaaaaaaaaaaaaaa", "abababababababababababab"]){
       const w = world({props:{COACH_KEY:weak}});
-      assert.strictEqual(w.coachKey_(), "");
+      assert.strictEqual(w.coachCreds_().legacy.length, 0);
       assert.strictEqual(w.who({key:weak || "x"}), "none:not_configured", JSON.stringify(weak));
     }
   }],
@@ -236,6 +252,137 @@ const cases = [
     assert.ok(!notes.includes("pw123"));
     assert.deepStrictEqual(world().authSetupNotes_(), []);
   }],
+
+  /* ── a key per coach (2026-12-02) ── */
+  ["a coach key's fingerprint matches a fixed vector (the guided script pins the same one)", () => {
+    assert.strictEqual(fp("sna-test-coach-key-vector-0123456789"), "48f2b1946f7c5429aae0b3f5531e7ae9c977ebd2e5544ca56c6412ba57a8018c");
+    assert.strictEqual(world().coachHash_("sna-test-coach-key-vector-0123456789"), "48f2b1946f7c5429aae0b3f5531e7ae9c977ebd2e5544ca56c6412ba57a8018c");
+  }],
+  ["each coach's own key is accepted under that coach's name; Alan:mac (the Mac jobs) signs as Alan", () => {
+    const w = world({props:{COACH_KEY:"", COACH_KEYS:ALL()}});
+    assert.strictEqual(w.whom(ALAN), "coach:Alan@Alan");
+    assert.strictEqual(w.whom(BEN), "coach:Ben@Ben");
+    assert.strictEqual(w.whom(MAC), "coach:Alan@Alan:mac");
+    assert.strictEqual(w.whom(ALAN + "x"), "none:coach_key_invalid");
+    assert.strictEqual(w.whom(COACH), "none:coach_key_invalid");        // the old shared key, once it is deleted
+  }],
+  ["a label's name is title-cased, and a device after the colon never changes the name", () => {
+    const w = world({props:{COACH_KEYS:JSON.stringify({BEN:fp(BEN), "alan:iPad7":fp(ALAN)})}});
+    assert.strictEqual(w.whom(BEN), "coach:Ben@BEN");
+    assert.strictEqual(w.whom(ALAN), "coach:Alan@alan:iPad7");
+  }],
+  ["revoke one coach (their entry taken out): refused on the very next call, everyone else unchanged", () => {
+    const w = world({props:{COACH_KEYS:ALL()}});
+    assert.strictEqual(w.whom(BEN), "coach:Ben@Ben");
+    w.st.props.COACH_KEYS = JSON.stringify({Alan:fp(ALAN), "Alan:mac":fp(MAC)});
+    assert.strictEqual(w.whom(BEN), "none:coach_key_invalid");
+    assert.strictEqual(w.whom(ALAN), "coach:Alan@Alan");
+    assert.strictEqual(w.whom(MAC), "coach:Alan@Alan:mac");
+    assert.strictEqual(w.whom(COACH), "coach:@COACH_KEY");              // the old shared key is its own switch
+  }],
+  ["rotate one coach: the new key works at once, the old one is refused, nobody else's changes", () => {
+    const BEN2 = "bEn9_Zz1kQ7mW3bR5cY8zT2f";
+    const w = world({props:{COACH_KEYS:ALL()}});
+    w.st.props.COACH_KEYS = JSON.stringify({Alan:fp(ALAN), "Alan:mac":fp(MAC), Ben:fp(BEN2)});
+    assert.strictEqual(w.whom(BEN2), "coach:Ben@Ben");
+    assert.strictEqual(w.whom(BEN), "none:coach_key_invalid");
+    assert.strictEqual(w.whom(ALAN), "coach:Alan@Alan");
+    assert.strictEqual(w.whom(MAC), "coach:Alan@Alan:mac");
+  }],
+  ["the old shared key keeps working, with no name, next to the named keys until it is deleted", () => {
+    const w = world({props:{COACH_KEYS:ALL()}});
+    assert.strictEqual(w.whom(COACH), "coach:@COACH_KEY");
+    assert.strictEqual(w.whom(BEN), "coach:Ben@Ben");
+    delete w.st.props.COACH_KEY;
+    assert.strictEqual(w.whom(COACH), "none:coach_key_invalid");
+    assert.strictEqual(w.whom(BEN), "coach:Ben@Ben");
+  }],
+  ["SNA Money's MONEY_KEY is an old shared key too (unnamed, the same floor)", () => {
+    const w = world({props:{COACH_KEY:"", MONEY_KEY:COACH}});
+    assert.strictEqual(w.whom(COACH), "coach:@MONEY_KEY");
+    assert.strictEqual(world({props:{COACH_KEY:"", MONEY_KEY:"test-key"}}).whom("test-key"), "none:not_configured");
+  }],
+  ["a weak or overlong key is refused before any comparison, even when COACH_KEYS holds its fingerprint", () => {
+    for(const weak of ["aaaaaaaaaaaaaaaaaaaaaaaaaaaa", "abababababababababababab", "short-key-123", "Qw3-" + "x".repeat(200)]){
+      const w = world({props:{COACH_KEYS:JSON.stringify({Ben:fp(weak), Alan:fp(ALAN)})}});
+      assert.strictEqual(w.whom(weak), "none:coach_key_invalid", weak.slice(0, 20));
+      assert.strictEqual(w.whom(ALAN), "coach:Alan@Alan");
+    }
+  }],
+  ["COACH_KEYS that isn't a {label: fingerprint} object turns the named keys off, never the old shared key", () => {
+    for(const bad of ["{not json", "[]", "null", "\"Alan\"", "42"]){
+      const w = world({props:{COACH_KEYS:bad}});
+      assert.strictEqual(w.whom(ALAN), "none:coach_key_invalid", bad);
+      assert.strictEqual(w.whom(COACH), "coach:@COACH_KEY", bad);
+      assert.ok(/COACH_KEYS/.test(w.authSetupNotes_().join(" ")), bad);
+    }
+    const off = world({props:{COACH_KEY:"", COACH_KEYS:"{not json"}});
+    assert.strictEqual(off.whom(ALAN), "none:not_configured");             // nothing works: said as "not set up", not "wrong key"
+  }],
+  ["a bad entry is ignored on its own (label shape, a fingerprint that isn't 64 hex, a key pasted instead); the rest work", () => {
+    const w = world({props:{COACH_KEYS:JSON.stringify({"Ben Smith":fp(BEN), "1Ben":fp(BEN), "Ben:":fp(BEN), "Ben:i-pad":fp(BEN),
+                                                      Caro:BEN, Dee:fp(BEN).slice(1), Alan:fp(ALAN)})}});
+    assert.strictEqual(w.whom(ALAN), "coach:Alan@Alan");
+    assert.strictEqual(w.whom(BEN), "none:coach_key_invalid");
+    const notes = w.authSetupNotes_().join(" ");
+    assert.ok(/6 entries in COACH_KEYS/.test(notes), notes);
+    assert.ok(!notes.includes(BEN) && !notes.includes(fp(BEN)) && !notes.includes(fp(ALAN)), "a note repeats a key or a fingerprint");
+  }],
+  ["at most 20 named keys are read; the 21st is ignored and said so", () => {
+    const o = {};
+    for(let i = 0; i < 21; i++) o["C" + i] = fp("cK" + i + "-Qx2wE9rT4yU8iO3pZk1");
+    const w = world({props:{COACH_KEYS:JSON.stringify(o)}});
+    assert.strictEqual(w.whom("cK19-Qx2wE9rT4yU8iO3pZk1"), "coach:C19@C19");
+    assert.strictEqual(w.whom("cK20-Qx2wE9rT4yU8iO3pZk1"), "none:coach_key_invalid");
+    assert.ok(/1 entry in COACH_KEYS/.test(w.authSetupNotes_().join(" ")));
+  }],
+  ["a fingerprint held twice names nobody: both entries are refused; one equal to the old shared key is refused, the old key stays unnamed", () => {
+    const w = world({props:{COACH_KEYS:JSON.stringify({Alan:fp(ALAN), Ben:fp(ALAN), Caro:fp(COACH), Dee:fp(BEN)})}});
+    assert.strictEqual(w.whom(ALAN), "none:coach_key_invalid");
+    assert.strictEqual(w.whom(COACH), "coach:@COACH_KEY");
+    assert.strictEqual(w.whom(BEN), "coach:Dee@Dee");
+    const notes = w.authSetupNotes_().join(" ");
+    assert.ok(/"Alan"/.test(notes) && /"Ben"/.test(notes) && /"Caro"/.test(notes) && !/"Dee"/.test(notes), notes);
+  }],
+  ["signBy_: a named key's write is signed with its name whatever the page sent; the old shared key keeps the page's; a mentee's is untouched", () => {
+    const w = world({props:{COACH_KEYS:ALL()}});
+    const sign = body => { w.signBy_(body, w.caller_(body)); return body.by; };
+    assert.strictEqual(sign({key:BEN, by:"Alan"}), "Ben");
+    assert.strictEqual(sign({key:BEN}), "Ben");
+    assert.strictEqual(sign({key:MAC, by:"Ben"}), "Alan");
+    assert.strictEqual(sign({key:COACH, by:"Alan"}), "Alan");
+    assert.strictEqual(sign({key:COACH}), undefined);
+    const l = w.mintLink_("r01");
+    assert.strictEqual(sign({rep:"r01", k:l.k, by:"Ben"}), "Ben");
+    assert.strictEqual(sign({key:"wrong-" + BEN, by:"Ben"}), "Ben");     // refused callers are refused elsewhere; nothing to sign
+  }],
+  ["authStatus_ names the keys and whose key the caller used, never a key; keysFp is the property's own fingerprint", () => {
+    const w = world({props:{COACH_KEYS:ALL()}});
+    const s = w.authStatus_(w.caller_({key:MAC}));
+    assert.deepStrictEqual(s.you, {name:"Alan", key:"Alan:mac"});
+    assert.deepStrictEqual(s.keys.map(k => k.label + "=" + k.name), ["Alan=Alan", "Alan:mac=Alan", "Ben=Ben"]);
+    assert.strictEqual(s.keys[2].fp, fp(BEN));
+    assert.deepStrictEqual(s.oldShared, ["COACH_KEY"]);
+    assert.strictEqual(s.keysFp, fp(ALL()).slice(0, 16));
+    assert.deepStrictEqual(s.problems, []);
+    const text = JSON.stringify(s);
+    for(const k of [ALAN, BEN, MAC, COACH]) assert.ok(!text.includes(k), "authStatus_ repeats a key");
+    const old = w.authStatus_(w.caller_({key:COACH}));
+    assert.deepStrictEqual(old.you, {name:"", key:"COACH_KEY"});
+  }],
+  ["no coach key at all (no COACH_KEYS, no old key): not_configured, and the notes say coach access is off", () => {
+    const w = world({props:{COACH_KEY:""}});
+    assert.strictEqual(w.whom(ALAN), "none:not_configured");
+    assert.ok(/coach access is off/.test(w.authSetupNotes_().join(" ")));
+    assert.deepStrictEqual(world({props:{COACH_KEY:"", COACH_KEYS:ALL()}}).authSetupNotes_(), []);
+  }],
+  ["named keys are not tied to the link registry, and a mentee link is not a coach key", () => {
+    const w = world({props:{COACH_KEYS:ALL(), REP_LINK_REGISTRY_ID:""}});
+    assert.strictEqual(w.whom(BEN), "coach:Ben@Ben");
+    assert.strictEqual(w.st.regOpens, 0);
+    const ok = world({props:{COACH_KEYS:ALL()}});
+    assert.strictEqual(ok.whom(ok.mintLink_("r01").k), "none:coach_key_invalid");
+  }],
 ];
 
 /* ── the lockout fix (2026-11-30): wrong guesses never refuse a right credential ──
@@ -255,6 +402,17 @@ const lockoutCases = [
     const w = mk();
     for(let i = 0; i < 200; i++) w.who({key:"the-old-coach-key-from-last-month"});
     assert.strictEqual(w.who({key:COACH}), "coach");
+  }],
+  ["per-coach keys: 25 wrong keys and Ben's revoked one sent 30 times, then every coach's key is accepted at once", mk => {
+    const w = mk({props:{COACH_KEYS:JSON.stringify({Alan:fp(ALAN), "Alan:mac":fp(MAC)})}});
+    for(let i = 0; i < 25; i++) assert.strictEqual(w.whom(JUNK_KEY(i)), "none:coach_key_invalid");
+    for(let i = 0; i < 30; i++) assert.strictEqual(w.whom(BEN), "none:coach_key_invalid");
+    assert.strictEqual(w.whom(ALAN), "coach:Alan@Alan");
+    assert.strictEqual(w.whom(MAC), "coach:Alan@Alan:mac");
+    assert.strictEqual(w.whom(COACH), "coach:@COACH_KEY");
+    w.st.props.COACH_KEYS = ALL();                                      // Ben's key put back: no memory of his refusals
+    assert.strictEqual(w.whom(BEN), "coach:Ben@Ben");
+    assert.strictEqual(w.st.regOpens, 0);                              // and no wrong key ever opened the registry
   }],
   ["12 forged links for one RepID, then that mentee's right link works, and so does everyone else's", mk => {
     const w = mk();
@@ -329,12 +487,12 @@ cases.push(
     assert.ok(!/body|presented|\bk\b|key\b|secret|\bid\b/.test(calls[0].replace(/'[^']*'/g, "")), calls[0]);
   }],
   ["mutation: the same lockout cases FAIL against a block that still pauses after wrong guesses (the old behaviour)", () => {
-    const coachPause = "if (typeof body.key === 'string' && body.key !== '' && sameText_(body.key, want)) return true;";
+    const coachPause = "var hit = null;\n  if (strongKey_(key)) {";
     const repPause = "var secrets = linkSecrets_();\n  if (!secrets.length) { AUTH_WHY = 'not_configured'; return ''; }\n  var good";
     assert.strictEqual(BLOCK.split(coachPause).length, 2);
     assert.strictEqual(BLOCK.split(repPause).length, 2);
     const paused = BLOCK
-      .replace(coachPause, "if (authFailCount_('coach') >= 20) { AUTH_WHY = 'locked'; return false; }\n  " + coachPause)
+      .replace(coachPause, "if (authFailCount_('coach') >= 20) { AUTH_WHY = 'locked'; return null; }\n  " + coachPause)
       .replace(repPause, "if (authFailCount_('rep') >= 10) { AUTH_WHY = 'locked'; return ''; }\n  " + repPause);
     for(const [name, fn] of lockoutCases){
       let failedHere = false;

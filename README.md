@@ -218,20 +218,23 @@ returns the catalog and never a rating) and look for `"api":4`:
 
 Since 2026-11-30 the scripts decide who is calling; the page and this repo hold no
 secret. The rules are the `SNA_AUTH` block in `SNA-Skills-Sync.gs`, the same text as
-in the hub sync script and the SharpNinja check-in script (`tests/sna-auth.test.js`
-pins its hash and a signature vector). **Script properties** (Project Settings ▸ Script
+in the hub sync script, SNA Money and the SharpNinja check-in script (`tests/sna-auth.test.js`
+pins its hash, a signature vector and a coach-key fingerprint vector). **Script properties** (Project Settings ▸ Script
 properties; names here, values only there) hold the secrets:
 
 | Property | What it is |
 |---|---|
-| `COACH_KEY` | the coach key: 22+ characters of random base64url (128 bits), the same value the hub asks for once on its Mentees tab. A shorter or plainer value turns coach access off |
+| `COACH_KEYS` | (2026-12-02) each coach's own key, as fingerprints: `{"Alan":"<fp>","Alan:mac":"<fp>","Ben":"<fp>"}`, the **same text** in all four scripts (check-in, Skills, hub, SNA Money). A fingerprint is SHA-256 of `sna-coach-key|` + the key, not a key. The label's name is what writes record as `by`. `appsscript/coach_keys.py` (sharpninja) makes the keys and puts this text on the clipboard; runbook: sharpninja `docs/COACH-KEYS-RUNBOOK.md`. |
+| `COACH_KEY` | the old shared coach key (22+ random characters): still accepted, with no name, until the switch deletes it. A shorter or plainer value is off |
 | `REP_LINK_SECRET` | 43+ random characters (256 bits); the **same value** in the hub and check-in scripts |
 | `REP_LINK_SECRET_PREV`, `REP_LINK_SECRET_PREV_UNTIL` | only during a rotation: the old secret and the last day (yyyy-mm-dd) it still verifies |
 | `REP_LINK_REGISTRY_ID` | the private "SNA Rep Links" sheet: each mentee's link version, and Revoked=Y |
 
-- **A coach** is whoever sends the coach key (the page sends the one the hub
+- **A coach** is whoever sends a coach key (the page sends the one the hub
   keeps in the browser, in the POST body). A coach reads every version and
-  writes anything, including the catalog.
+  writes anything, including the catalog. A save made with a coach's own key
+  is signed with its name (`UpdatedBy`, the catalog's `by`), whatever the page
+  sent (API 5, 2026-12-02); `authStatus` names the keys this copy holds.
 - **A mentee** is a personal link `?rep=<RepID>#k=<v>.<e>.<sig>`: `v` is their
   link version in the registry (raising it retires every older link of theirs),
   `e` the last day it works (links are minted for 120 days; every reminder text

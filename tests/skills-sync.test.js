@@ -22,6 +22,10 @@ const DAY0 = Math.floor(Date.parse(BOOT) / DAY);
 /* a personal link token (SNA auth v2): v.e.sig, computed here independently of the script */
 const tok = (id, v, e, secret) => repToken(secret || SECRET, id, v || 1, e || DAY0 + 120);
 const repAuth = id => ({rep:id, k:tok(id)});
+/* a key per coach (2026-12-02): invented keys and their fingerprints in COACH_KEYS */
+const fp = key => crypto.createHash("sha256").update("sna-coach-key|" + key, "utf8").digest("hex");
+const BEN = "bEn5_Hj8kL2mN6bV9cX4zS7d", MAC = "mAc3-Pq6wR1tY5uI0oP8aS2d";
+const KEYS = JSON.stringify({"Alan:mac":fp(MAC), Ben:fp(BEN)});
 
 /* a fresh script on a fresh sheet, with the clock at `now` */
 function boot(now, props, registry){
@@ -42,9 +46,9 @@ function boot(now, props, registry){
 const cases = [
   ["every reply says what this deployment can do", () => {
     const {api, save, read} = boot();
-    assert.strictEqual(api.get().api, 4);
-    assert.strictEqual(read().api, 4);
-    assert.strictEqual(save("r01", {self:{a:5}}).api, 4);
+    assert.strictEqual(api.get().api, 5);
+    assert.strictEqual(read().api, 5);
+    assert.strictEqual(save("r01", {self:{a:5}}).api, 5);
   }],
 
   ["the first rating opens a version that closes a week later", () => {
@@ -404,6 +408,47 @@ const cases = [
     assert.strictEqual(j.why, "not_configured");
   }],
 
+  ["a coach's own key: saves and the catalog are signed with its name, whatever the page sent", () => {
+    const {save, read, gas, api} = boot(null, {COACH_KEY:COACH, COACH_KEYS:KEYS, REP_LINK_SECRET:SECRET});
+    const j = save("r01", {key:BEN, self:{a:5}, by:"Alan"});
+    assert.strictEqual(j.ok, true);
+    assert.strictEqual(j.version.UpdatedBy, "Ben");
+    assert.strictEqual(save("r01", {key:MAC, self:{a:6}, by:"Ben"}).version.UpdatedBy, "Alan");
+    assert.strictEqual(save("r01", {key:COACH, self:{a:7}, by:"Caro"}).version.UpdatedBy, "Caro");   // the old shared key: the page's name, as before
+    assert.strictEqual(read({key:BEN}).role, "coach");
+    const c = api.post({key:BEN, action:"seedCatalog", catalog:[{g:"Calls", s:[{id:"a", n:"Dials"}]}]});
+    assert.strictEqual(c.ok, true);
+    const cat = api.post({key:BEN, action:"saveCatalog", catalog:[{g:"Calls", s:[]}], baseRev:1, by:"Alan"});
+    assert.strictEqual(cat.ok, true);
+    const tab = [...gas.state.spreadsheets.values()].map(x => x.getSheetByName("Catalog")).find(Boolean);
+    assert.strictEqual(tab.getRange("B3").getValue(), "Ben");
+  }],
+  ["a rep's save is not signed with a coach name (the link proves the rep, not a coach)", () => {
+    const {repSave} = boot(null, {COACH_KEYS:KEYS, REP_LINK_SECRET:SECRET});
+    assert.strictEqual(repSave("r01", {self:{a:5}, by:"rep"}).ok, true);
+  }],
+  ["authStatus: a coach sees which coach keys this copy holds, by name and never a key; anyone else is refused", () => {
+    const {api} = boot(null, {COACH_KEY:COACH, COACH_KEYS:KEYS, REP_LINK_SECRET:SECRET});
+    const s = api.post({key:BEN, action:"authStatus"});
+    assert.strictEqual(s.ok, true);
+    assert.strictEqual(s.api, 5);
+    assert.deepStrictEqual(s.you, {name:"Ben", key:"Ben"});
+    assert.deepStrictEqual(s.keys.map(k => k.label), ["Alan:mac", "Ben"]);
+    assert.deepStrictEqual(s.oldShared, ["COACH_KEY"]);
+    assert.strictEqual(s.keysFp, fp(KEYS).slice(0, 16));
+    assert.ok(!JSON.stringify(s).includes(BEN) && !JSON.stringify(s).includes(COACH));
+    assert.deepStrictEqual(api.post({action:"authStatus"}), {ok:false, api:5, error:"unauthorized", why:"no_credential"});
+    assert.strictEqual(api.post({key:"wrong-" + BEN, action:"authStatus"}).why, "coach_key_invalid");
+    assert.strictEqual(api.post(Object.assign({action:"authStatus"}, repAuth("r01"))).why, "coach_only");
+  }],
+  ["Ben's entry taken out of COACH_KEYS: his key is refused on the next call; the others work", () => {
+    const {api, gas, read} = boot(null, {COACH_KEYS:KEYS, REP_LINK_SECRET:SECRET});
+    assert.strictEqual(read({key:BEN}).ok, true);
+    gas.state.props.set("COACH_KEYS", JSON.stringify({"Alan:mac":fp(MAC)}));
+    assert.strictEqual(read({key:BEN}).why, "coach_key_invalid");
+    assert.strictEqual(read({key:MAC}).ok, true);
+    assert.strictEqual(api.post({key:BEN, action:"saveSkills", repId:"r01", self:{a:1}}).error, "unauthorized");
+  }],
   ["an unknown action or a body that isn't JSON is an error, not a crash", () => {
     const {api} = boot();
     assert.strictEqual(api.post({key:COACH, action:"dropEverything"}).error, "unknown action");
