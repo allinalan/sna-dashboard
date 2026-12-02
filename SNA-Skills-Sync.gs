@@ -46,19 +46,38 @@
  * again and THAT is what the page gets, so "Saved" on the board means the
  * sheet holds it, not that the script meant to write it.
  *
+ * WHO MAY DO WHAT IS DECIDED HERE, not by the page (2026-11-30). This file
+ * and the page are public, so nothing in them can be a secret. The rules are
+ * the SNA auth v2 block further down (the same text in the hub and check-in
+ * scripts): a coach sends the coach key, a mentee sends the RepID and the
+ * token from their personal link (?rep=<RepID>#k=<token>). Script Properties
+ * (Project Settings ▸ Script properties) hold the secrets: COACH_KEY,
+ * REP_LINK_SECRET (the same value in all three scripts), optionally
+ * REP_LINK_SECRET_PREV + REP_LINK_SECRET_PREV_UNTIL during a rotation, and
+ * REP_LINK_REGISTRY_ID (the private "SNA Rep Links" sheet: per-mentee link
+ * version and revocation). A rep may only write their own board, never the
+ * Coach column, and never sees the Coach column or who last saved. Missing
+ * or wrong: {ok:false, error:"unauthorized", why:<reason>} and nothing is
+ * written. GET serves the skill catalog and nothing else: that list is the
+ * same for everyone and is public by design.
+ *
  * If you ever change this file, you must Deploy ▸ Manage deployments ▸ edit ▸
  * New version, or the web app keeps serving the old code.
  */
 
-// Must match CONFIG.SKILLS_TOKEN in the dashboard's index.html.
-var TOKEN = 'sharpninja';
-
 // What this deployment can do, sent with every reply so the page never offers
 // something the deployed copy would get wrong. 2 = saveSkills takes versionId
-// (correct a version in place) and answers with the row as read back. A copy
+// (correct a version in place) and answers with the row as read back. 3 =
+// reads are POST {action:'read'} with a coach key or a signed rep link, and
+// GET serves the catalog only. 4 = SNA auth v2: versioned, expiring links
+// (#k=<v>.<e>.<sig>), a registry, a rotation window and attempt limits. A copy
 // from before 2026-10-06 sends no api at all, and the page hides the Edit
 // button until it sees a 2.
-var API = 2;
+var API = 4;
+
+/* The only fields of a version a rep's page is ever sent. Coach (the coach's
+   ratings) and UpdatedBy (which can name the coach) stay with the coaches. */
+var REP_FIELDS = ['RepID', 'VersionID', 'CreatedAt', 'ClosesAt', 'Campaign', 'Self', 'Focus', 'UpdatedAt'];
 
 var PROP_SHEET = 'SKILLS_SHEET_ID';
 var TAB = 'Skills';
@@ -106,6 +125,7 @@ function setup() {
   Logger.log('Tabs "' + TAB + '" and "' + CAT_TAB + '" ready.');
   Logger.log('NEXT: Deploy > New deployment > Web app > Execute as Me, Access Anyone.');
   Logger.log('THEN: paste the /exec URL into CONFIG.SKILLS_URL in index.html.');
+  authSetupNotes_().forEach(function (n) { Logger.log('AND: Project Settings > Script properties: ' + n); });
   return ss.getUrl();
 }
 
@@ -126,45 +146,335 @@ function catSheet_() {
 }
 
 /* ── read ───────────────────────────────────────────────────────────────
-   ?token=…            every version of everyone (the coaches' team board)
-   ?token=…&rep=r01    just that mentee (what a rep's own page asks for)
-   Both also get the catalog, which is shared. */
+   GET                          the catalog, for anyone (it is the same list
+                                for every mentee). No ratings, ever.
+   POST {action:'read', key}    every version of everyone (the team board)
+   POST {action:'read', rep, k} that mentee's own versions, coach fields
+                                taken out (what a rep's page asks for)
+   Both POST answers also carry the catalog. */
 function doGet(e) {
   try {
-    var p = (e && e.parameter) || {};
-    if ((p.token || '') !== TOKEN) return json_({ ok: false, error: 'bad token' });
-    var want = String(p.rep || '').trim().toLowerCase();
-    var rows = readAll_().filter(function (r) {
-      return !want || String(r.RepID).toLowerCase() === want;
-    });
     var cat = readCatalog_();
-    return json_({ ok: true, api: API, versions: rows, catalog: cat.catalog, catalogRev: cat.rev });
+    return json_({ ok: true, api: API, catalog: cat.catalog, catalogRev: cat.rev });
   } catch (err) {
-    return json_({ ok: false, error: String(err) });
+    return json_({ ok: false, api: API, error: String(err) });
   }
 }
 
-/* ── write ────────────────────────────────────────────────────────────── */
+/* ── write (and the signed reads) ───────────────────────────────────── */
 function doPost(e) {
+  var body;
+  try {
+    body = JSON.parse(e.postData.contents);
+    if (!body || typeof body !== 'object') throw new Error('body must be a JSON object');
+  } catch (err) {
+    return json_({ ok: false, api: API, error: String(err) });
+  }
+  var who;
+  try { who = caller_(body); } catch (err) { return json_({ ok: false, api: API, error: String(err) }); }
+
+  if (body.action === 'read') {
+    if (!who) return denied_();
+    try { return read_(who, body); } catch (err) { return json_({ ok: false, api: API, error: String(err) }); }
+  }
+  if (body.action === 'repLinks') {
+    if (!who || who.role !== 'coach') return denied_(who ? 'coach_only' : '');
+    try { return repLinks_(body); } catch (err) { return json_({ ok: false, api: API, error: String(err) }); }
+  }
+  if (body.action !== 'saveSkills' && body.action !== 'saveCatalog' && body.action !== 'seedCatalog')
+    return json_({ ok: false, api: API, error: 'unknown action' });
+  if (!who) return denied_();
+  if (body.action !== 'saveSkills' && who.role !== 'coach') return denied_('coach_only');
+  if (who.role === 'rep') {
+    if (body.repId !== undefined && body.repId !== null && String(body.repId).trim() !== who.repId)
+      return denied_('not_your_record');
+    if (hasKeys_(body.coach)) return denied_('coach_only');
+  }
+
   var lock = LockService.getScriptLock();
   try {
     lock.waitLock(20000);
-    var body = JSON.parse(e.postData.contents);
-    if ((body.token || '') !== TOKEN) return json_({ ok: false, error: 'bad token' });
-
-    if (body.action === 'saveSkills')  return saveSkills_(body);
+    if (body.action === 'saveSkills')  return saveSkills_(body, who);
     if (body.action === 'saveCatalog') return saveCatalog_(body);
-    if (body.action === 'seedCatalog') return seedCatalog_(body);
-    return json_({ ok: false, error: 'unknown action' });
+    return seedCatalog_(body);
   } catch (err) {
-    return json_({ ok: false, error: String(err) });
+    return json_({ ok: false, api: API, error: String(err) });
   } finally {
     try { lock.releaseLock(); } catch (ignore) {}
   }
 }
 
-/* { token, action:'saveSkills', repId, self:{id:1..10|null}, coach:{…},
+function read_(who, body) {
+  var rows = readAll_();
+  if (who.role === 'rep') {
+    rows = rows.filter(function (r) { return String(r.RepID) === who.repId; }).map(repView_);
+  } else {
+    var want = String(body.repId || '').trim().toLowerCase();       // optional: one mentee
+    if (want) rows = rows.filter(function (r) { return String(r.RepID).toLowerCase() === want; });
+  }
+  var cat = readCatalog_();
+  return json_({ ok: true, api: API, role: who.role, versions: rows, catalog: cat.catalog, catalogRev: cat.rev });
+}
+
+/* { key, action:'repLinks', repIds?:[...] } → a fresh personal link per rep
+   (mintLink_ in the auth block), for Alan or the hub to send. No repIds =
+   every RepID with a row here. A revoked mentee comes back with no url. */
+function repLinks_(body) {
+  if (!linkSecrets_().length || !linkRegistry_())
+    return json_({ ok: false, api: API, error: 'not_configured', why: authSetupNotes_().join(' ') });
+  var ids = (body.repIds instanceof Array) ? body.repIds : null;
+  if (!ids) {
+    var seen = {};
+    ids = [];
+    readAll_().forEach(function (r) { if (!seen[r.RepID]) { seen[r.RepID] = true; ids.push(r.RepID); } });
+  }
+  var links = [], skipped = [];
+  for (var i = 0; i < ids.length && i < 500; i++) {
+    var l = mintLink_(ids[i]);
+    if (l) links.push(l); else skipped.push(String(ids[i] == null ? '' : ids[i]).slice(0, 40));
+  }
+  return json_({ ok: true, api: API, links: links, skipped: skipped });
+}
+
+/*SNA_AUTH_BEGIN*/
+/* ── Who is calling: SNA auth v2 (2026-11-30) ─────────────────────────────
+   THIS BLOCK IS THE SAME TEXT in three scripts: SNA-Skills-Sync.gs
+   (sna-dashboard), SharpNinja-Hub-Sync.gs (sna-master-hub) and
+   SharpNinja-Setup.gs (sharpninja, the check-in script). Change all three
+   together. Each repo's tests check the same signature vector, so a copy that
+   drifts fails a test.
+
+   A COACH sends the coach key as `key` in the POST body. It is the Script
+   Property COACH_KEY: 22+ characters of random base64url (128 bits or more).
+   A shorter or plainer value turns coach access off; it never makes it easier.
+
+   A MENTEE sends `rep` and `k` from their personal link:
+       https://allinalan.github.io/sna-dashboard/?rep=<RepID>#k=<v>.<e>.<sig>
+     v    the mentee's link version. The private registry sheet's RepLinks tab
+          holds it (no row = 1). Raising it voids every older link of that one
+          mentee and nobody else's. Revoked=Y there refuses all of their links.
+     e    the last day the link works, in whole days since 1970-01-01 (UTC).
+          A link is minted for LINK_DAYS days; every text that carries a link
+          carries a fresh one, so an active mentee never sees one expire.
+     sig  HMAC-SHA256(secret, "sna-link-v2|" + RepID + "|" + v + "|" + e),
+          base64url, the first 32 characters (192 bits).
+   The part after # never reaches a server, a log or a Referer. The page reads
+   it, keeps it for the tab, and takes it out of the address bar.
+
+   Script Properties (names here; values only in Project Settings):
+     COACH_KEY                    the coach key
+     REP_LINK_SECRET              43+ characters of random base64url (256 bits)
+     REP_LINK_SECRET_PREV         the secret before the last rotation (optional)
+     REP_LINK_SECRET_PREV_UNTIL   yyyy-mm-dd, the last day PREV still verifies
+     REP_LINK_REGISTRY_ID         the private "SNA Rep Links" spreadsheet
+   Anything missing or too weak fails closed: no coach, no mentee.
+
+   A RIGHT CREDENTIAL IS ALWAYS ACCEPTED, whatever wrong ones came before it
+   (the lockout fix, 2026-11-30). Wrong guesses used to pause the check for
+   everyone of that kind, which let anyone switch off every coach, one
+   mentee's links or the Mac jobs' feed key by sending junk. Now:
+   - what bounds an unauthenticated request is the ORDER of the checks: the
+     cheap ones first (the shape of the key or token, the constant-time key
+     compare, the link's HMAC, its dates), and the registry sheet only for a
+     link whose signature is already good. A wrong key or a forged link reads
+     no sheet and writes none.
+   - wrong guesses are COUNTED, never used to refuse: one CacheService number
+     per kind (coach, rep, feed), kept AUTH.failWindowS after the last one.
+     Reaching AUTH.warnAt[kind] writes one line to the script's execution log
+     (the kind and the count, nothing a caller sent). A wrong value is never
+     remembered and refused from memory: after a rotation, or a key changed
+     in one script before another, yesterday's wrong value is today's right
+     one.
+   No credential, token or key is ever written to a log, a sheet or the
+   cache. */
+var AUTH = {
+  coachProp: 'COACH_KEY', secretProp: 'REP_LINK_SECRET', prevProp: 'REP_LINK_SECRET_PREV',
+  prevUntilProp: 'REP_LINK_SECRET_PREV_UNTIL', registryProp: 'REP_LINK_REGISTRY_ID',
+  registryTab: 'RepLinks', registryHead: ['RepID', 'Version', 'Revoked', 'UpdatedAt', 'UpdatedBy', 'Note'],
+  minCoach: 22, minCoachDistinct: 10, minSecret: 43, sigLen: 32, linkDays: 120, regCacheS: 60,
+  warnAt: { coach: 20, rep: 50, feed: 20 }, failWindowS: 900,
+  repIdRe: /^[A-Za-z0-9_.-]{1,40}$/,
+  tokenRe: /^([1-9][0-9]{0,5})\.([0-9]{5,6})\.([A-Za-z0-9_-]{32})$/,
+  dashboard: 'https://allinalan.github.io/sna-dashboard/'
+};
+var AUTH_WHY = '';   // why the last caller_ found nobody (see authWhy_)
+
+/* {role:'coach'} | {role:'rep', repId} | null (then authWhy_() says why) */
+function caller_(body) {
+  AUTH_WHY = '';
+  body = body || {};
+  var hasKey = typeof body.key === 'string' && body.key !== '';
+  if (hasKey && isCoach_(body)) return { role: 'coach' };
+  var hasLink = typeof body.rep === 'string' && body.rep !== '' && typeof body.k === 'string' && body.k !== '';
+  if (hasLink) {
+    var rep = verifiedRep_(body);
+    if (rep) { AUTH_WHY = ''; return { role: 'rep', repId: rep }; }
+    return null;
+  }
+  if (!AUTH_WHY) AUTH_WHY = 'no_credential';
+  return null;
+}
+/* no_credential · coach_key_invalid · link_invalid · link_replaced · link_expired · not_configured */
+function authWhy_() { return AUTH_WHY || 'no_credential'; }
+
+function authProps_() { return PropertiesService.getScriptProperties(); }
+/* the configured coach key, or '' when it is missing or too weak to use */
+function coachKey_() {
+  var k = String(authProps_().getProperty(AUTH.coachProp) || '');
+  if (k.length < AUTH.minCoach) return '';
+  var seen = {}, n = 0;
+  for (var i = 0; i < k.length; i++) if (!seen[k.charAt(i)]) { seen[k.charAt(i)] = 1; n++; }
+  return n >= AUTH.minCoachDistinct ? k : '';
+}
+function isCoach_(body) {
+  var want = coachKey_();
+  if (!want) { AUTH_WHY = 'not_configured'; return false; }
+  if (typeof body.key === 'string' && body.key !== '' && sameText_(body.key, want)) return true;
+  authFail_('coach');
+  AUTH_WHY = 'coach_key_invalid';
+  return false;
+}
+
+/* the RepID a (rep, k) pair proves, or '' (AUTH_WHY then says why). The
+   cheap checks come first; the registry is read only for a link whose
+   signature is good and whose dates are inside the policy. */
+function verifiedRep_(body) {
+  var id = String(body.rep || '').trim(), k = String(body.k || '').trim();
+  var m = AUTH.tokenRe.exec(k);
+  if (!AUTH.repIdRe.test(id) || !m) { AUTH_WHY = 'link_invalid'; return ''; }
+  var v = Number(m[1]), e = Number(m[2]), sig = m[3];
+  var secrets = linkSecrets_();
+  if (!secrets.length) { AUTH_WHY = 'not_configured'; return ''; }
+  var good = false;
+  for (var i = 0; i < secrets.length; i++) if (sameText_(sig, linkSig_(secrets[i], id, v, e))) good = true;
+  if (!good) { authFail_('rep'); AUTH_WHY = 'link_invalid'; return ''; }
+  var today = authDay_();
+  if (today > e) { AUTH_WHY = 'link_expired'; return ''; }
+  if (e > today + AUTH.linkDays + 1) { AUTH_WHY = 'link_invalid'; return ''; }
+  var st = linkState_(id);
+  if (!st) { AUTH_WHY = 'not_configured'; return ''; }
+  if (st.off || v > st.v) { AUTH_WHY = 'link_invalid'; return ''; }
+  if (v < st.v) { AUTH_WHY = 'link_replaced'; return ''; }
+  return id;
+}
+
+/* [current] or [current, previous] while the previous one is still honoured */
+function linkSecrets_() {
+  var p = authProps_(), out = [];
+  var cur = String(p.getProperty(AUTH.secretProp) || '');
+  if (cur.length >= AUTH.minSecret) out.push(cur);
+  var prev = String(p.getProperty(AUTH.prevProp) || ''), until = String(p.getProperty(AUTH.prevUntilProp) || '');
+  var mu = /^(\d{4})-(\d{2})-(\d{2})$/.exec(until);
+  if (out.length && prev.length >= AUTH.minSecret && mu &&
+      authDay_() <= Math.floor(Date.UTC(+mu[1], +mu[2] - 1, +mu[3]) / 86400000)) out.push(prev);
+  return out;
+}
+function linkSig_(secret, repId, v, e) {
+  var mac = Utilities.computeHmacSha256Signature('sna-link-v2|' + repId + '|' + v + '|' + e, secret, Utilities.Charset.UTF_8);
+  return Utilities.base64EncodeWebSafe(mac).replace(/=+$/, '').slice(0, AUTH.sigLen);
+}
+function authDay_() { return Math.floor(Date.now() / 86400000); }
+
+/* RepID (any case) -> {v, off}, from the registry sheet, cached AUTH.regCacheS
+   seconds. null when no registry is configured or it can't be read. */
+function linkRegistry_() {
+  var id = String(authProps_().getProperty(AUTH.registryProp) || '');
+  if (!id) return null;
+  var cache = null, hit = null;
+  try { cache = CacheService.getScriptCache(); hit = cache.get('authreg:v2'); } catch (ignore) {}
+  if (hit) { try { return JSON.parse(hit); } catch (ignore) {} }
+  var map = {};
+  try {
+    var sh = SpreadsheetApp.openById(id).getSheetByName(AUTH.registryTab);
+    if (!sh) return null;
+    var last = sh.getLastRow();
+    var head = sh.getRange(1, 1, 1, 3).getValues()[0];
+    if (String(head[0]).trim() !== 'RepID' || String(head[1]).trim() !== 'Version') return null;
+    var rows = last >= 2 ? sh.getRange(2, 1, last - 1, 3).getValues() : [];
+    for (var i = 0; i < rows.length; i++) {
+      var rid = String(rows[i][0] || '').trim().toLowerCase();
+      if (!rid) continue;
+      map[rid] = { v: Math.max(1, Math.floor(Number(rows[i][1])) || 1),
+                   off: /^(y|yes|true|1|revoked|off)$/i.test(String(rows[i][2] == null ? '' : rows[i][2]).trim()) };
+    }
+  } catch (err) { return null; }
+  try { if (cache) cache.put('authreg:v2', JSON.stringify(map), AUTH.regCacheS); } catch (ignore) {}
+  return map;
+}
+function linkState_(repId) {
+  var reg = linkRegistry_();
+  if (!reg) return null;
+  return reg[String(repId).toLowerCase()] || { v: 1, off: false };
+}
+/* a fresh personal link for one RepID: {repId, v, e, k, url, revoked}, or null
+   when there is no secret or no registry to mint it from */
+function mintLink_(repId) {
+  var id = String(repId == null ? '' : repId).trim();
+  if (!AUTH.repIdRe.test(id)) return null;
+  var secrets = linkSecrets_(), st = linkState_(id);
+  if (!secrets.length || !st) return null;
+  if (st.off) return { repId: id, v: st.v, revoked: true };          // a revoked mentee gets no link
+  var e = authDay_() + AUTH.linkDays, k = st.v + '.' + e + '.' + linkSig_(secrets[0], id, st.v, e);
+  return { repId: id, v: st.v, e: e, k: k, revoked: false,
+           url: AUTH.dashboard + '?rep=' + encodeURIComponent(id) + '#k=' + k };
+}
+
+/* wrong guesses, counted (CacheService): telemetry only. Nothing reads these
+   to refuse anyone, so a cache that is down or full changes no answer. One
+   number per kind, whatever was sent, so junk can't fill the cache. */
+function authFailKey_(kind) { return 'authfail:' + kind; }
+function authFailCount_(kind) {
+  try { return Number(CacheService.getScriptCache().get(authFailKey_(kind)) || 0); }
+  catch (err) { return 0; }
+}
+function authFail_(kind) {
+  try {
+    var c = CacheService.getScriptCache(), key = authFailKey_(kind), n = Number(c.get(key) || 0) + 1;
+    c.put(key, String(n), AUTH.failWindowS);
+    if (n === AUTH.warnAt[kind])
+      console.warn('SNA auth: ' + n + ' wrong ' + kind + ' credentials within ' + Math.round(AUTH.failWindowS / 60) +
+                   ' minutes of each other (counted only; every right credential is still accepted)');
+  } catch (ignore) {}
+}
+/* compares two strings in time that doesn't depend on where they differ:
+   both are hashed first, so the loop always runs over 32 bytes */
+function sameText_(a, b) {
+  var x = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(a), Utilities.Charset.UTF_8);
+  var y = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(b), Utilities.Charset.UTF_8);
+  var diff = x.length ^ y.length;
+  for (var i = 0; i < x.length && i < y.length; i++) diff |= (x[i] ^ y[i]);
+  return diff === 0;
+}
+/* what setup() prints about the properties: names and states, never values */
+function authSetupNotes_() {
+  var notes = [];
+  if (!coachKey_()) notes.push(AUTH.coachProp + ' is missing or weaker than ' + AUTH.minCoach + ' random characters: coach access is off.');
+  if (!linkSecrets_().length) notes.push(AUTH.secretProp + ' is missing or shorter than ' + AUTH.minSecret + ' characters: no mentee link verifies.');
+  if (!linkRegistry_()) notes.push(AUTH.registryProp + ' is missing, or its ' + AUTH.registryTab + ' tab is not readable: no mentee link verifies.');
+  return notes;
+}
+/*SNA_AUTH_END*/
+
+/* refused: why is the auth block's reason unless the caller names another */
+function denied_(why) { return json_({ ok: false, api: API, error: 'unauthorized', why: why || authWhy_() }); }
+function hasKeys_(o) {
+  if (!o || typeof o !== 'object') return false;
+  for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) return true;
+  return false;
+}
+/* a version as a rep's page may see it: REP_FIELDS and nothing else */
+function repView_(v) {
+  var o = {};
+  for (var i = 0; i < REP_FIELDS.length; i++) if (v && v[REP_FIELDS[i]] !== undefined) o[REP_FIELDS[i]] = v[REP_FIELDS[i]];
+  return o;
+}
+
+/* { key | rep+k, action:'saveSkills', repId, self:{id:1..10|null}, coach:{…},
      focus:[id] | null, campaign, windowDays, by, versionId? }
+
+   A rep's save is on the RepID their link proves (doPost has already refused
+   a different repId or any coach rating), and the answer leaves out the coach
+   fields. A coach's save names any repId.
 
    versionId, when present, names the version to correct IN PLACE. It must be
    one of this mentee's, or the save is refused: a wrong id never falls through
@@ -177,8 +487,8 @@ function doPost(e) {
    coach's column, and neither can wipe a skill they didn't touch. A null value
    clears one. focus, when present, replaces the list outright — it is five
    items and the ORDER IS THE RANK, so it always travels whole. */
-function saveSkills_(body) {
-  var repId = String(body.repId || '').trim();
+function saveSkills_(body, who) {
+  var repId = who.role === 'rep' ? who.repId : String(body.repId || '').trim();
   if (!repId) return json_({ ok: false, error: 'repId is required' });
 
   var windowDays = Math.min(90, Math.max(1, Number(body.windowDays) || DEFAULT_WINDOW_DAYS));
@@ -225,7 +535,7 @@ function saveSkills_(body) {
     ver.Focus = body.focus.slice(0, 20).map(String);
 
   ver.UpdatedAt = now.toISOString();
-  ver.UpdatedBy = String(body.by || '');
+  ver.UpdatedBy = String(body.by || (who.role === 'rep' ? 'rep' : 'coach')).slice(0, 60);
 
   var row = [ver.RepID, ver.VersionID, ver.CreatedAt, ver.ClosesAt, ver.Campaign,
              JSON.stringify(ver.Self), JSON.stringify(ver.Coach), JSON.stringify(ver.Focus || []),
@@ -240,11 +550,11 @@ function saveSkills_(body) {
   if (!back || back.RepID !== ver.RepID || back.VersionID !== ver.VersionID)
     return json_({ ok: false, api: API, error: 'the sheet did not keep the save' });
 
-  return json_({ ok: true, api: API, version: back, opened: opened, edited: !!target,
-                 rated: Object.keys(back.Self).length });
+  return json_({ ok: true, api: API, version: who.role === 'rep' ? repView_(back) : back, opened: opened,
+                 edited: !!target, rated: Object.keys(back.Self).length });
 }
 
-/* { token, action:'saveCatalog', catalog, baseRev, by }
+/* { key, action:'saveCatalog', catalog, baseRev, by }   coach only
    Optimistic concurrency, same as the hub's sync: if someone else edited the
    skills since this browser last read them, hand theirs back rather than
    silently flattening it. */
@@ -259,8 +569,8 @@ function saveCatalog_(body) {
   return json_({ ok: true, catalogRev: next });
 }
 
-/* First run anywhere: the dashboard offers its built-in list so there is
-   something to edit. Taken only if nothing is stored, so forty browsers
+/* First run anywhere: the coaches' dashboard offers its built-in list so there
+   is something to edit (coach only). Taken only if nothing is stored, so forty browsers
    loading at once can't fight over it. */
 function seedCatalog_(body) {
   var cur = readCatalog_();

@@ -93,11 +93,38 @@ function makeGas(opts){
     waitLock(){ if(state.lockBusy) throw new Error("Lock timeout: another process was holding the lock for too long."); },
     releaseLock(){}
   })};
+  /* the script cache, expiring on the script's clock. putAll/getAll as Apps Script has them. */
+  const nowMs = () => (state.now ? new Date(state.now).getTime() : Date.now());
+  state.cache = new Map();
+  const cacheObj = {
+    get:k => { const e = state.cache.get(k); return e && e.until > nowMs() ? e.v : null; },
+    put(k, v, s){ state.cache.set(k, {v:String(v), until:nowMs() + (s || 600) * 1000}); },
+    remove:k => { state.cache.delete(k); },
+    getAll(keys){ const o = {}; keys.forEach(k => { const v = cacheObj.get(k); if(v !== null) o[k] = v; }); return o; },
+    putAll(obj, s){ Object.keys(obj).forEach(k => cacheObj.put(k, obj[k], s)); }
+  };
+  const CacheService = {getScriptCache:() => cacheObj};
   const ContentService = {
     MimeType:{JSON:"application/json"},
     createTextOutput(s){ return {setMimeType(){ return this; }, getContent:() => s}; }
   };
   const Logger = {log(){}};
+  /* the slice of Utilities the auth code uses. Apps Script hands bytes back as
+     signed (-128..127) numbers; these do too, so a sign bug shows up here. */
+  const crypto = require("crypto");
+  const signed = buf => Array.from(buf, b => (b > 127 ? b - 256 : b));
+  const unsigned = bytes => Buffer.from(bytes.map(b => b & 255));
+  const asBuf = v => (typeof v === "string" ? Buffer.from(v, "utf8") : unsigned(v));
+  const Utilities = {
+    Charset:{UTF_8:"UTF_8"},
+    DigestAlgorithm:{SHA_256:"SHA_256"},
+    computeDigest(alg, value){
+      if(alg !== "SHA_256") throw new Error("the fake only digests SHA_256");
+      return signed(crypto.createHash("sha256").update(asBuf(value)).digest());
+    },
+    computeHmacSha256Signature(value, key){ return signed(crypto.createHmac("sha256", asBuf(key)).update(asBuf(value)).digest()); },
+    base64EncodeWebSafe(bytes){ return unsigned(bytes).toString("base64").replace(/\+/g, "-").replace(/\//g, "_"); }
+  };
   /* the script's clock: new Date() with no arguments is state.now when one is set */
   const RealDate = Date;
   class FakeDate extends RealDate {
@@ -105,7 +132,26 @@ function makeGas(opts){
     static now(){ return state.now ? new RealDate(state.now).getTime() : RealDate.now(); }
   }
 
-  return {globals:{SpreadsheetApp, PropertiesService, LockService, ContentService, Logger, Date:FakeDate}, state};
+  return {globals:{SpreadsheetApp, PropertiesService, LockService, CacheService, ContentService, Utilities, Logger, Date:FakeDate}, state};
+}
+
+/* The private "SNA Rep Links" registry the SNA auth v2 block reads: a fake
+   spreadsheet with its RepLinks tab, its id put into REP_LINK_REGISTRY_ID.
+   rows: [[RepID, Version, Revoked], ...] */
+function addRegistry(gas, rows){
+  const ss = gas.globals.SpreadsheetApp.create("SNA Rep Links (test)");
+  const sh = ss.insertSheet("RepLinks");
+  sh.getRange(1, 1, 1, 3).setValues([["RepID", "Version", "Revoked"]]);
+  (rows || []).forEach((r, i) => sh.getRange(i + 2, 1, 1, 3).setValues([[r[0], r[1] == null ? 1 : r[1], r[2] || ""]]));
+  gas.state.props.set("REP_LINK_REGISTRY_ID", ss.getId());
+  return sh;
+}
+/* a personal link token the way the auth block mints it: v.e.sig */
+function repToken(secret, id, v, e){
+  const crypto = require("crypto");
+  const s = crypto.createHmac("sha256", secret).update("sna-link-v2|" + id + "|" + v + "|" + e).digest("base64")
+    .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "").slice(0, 32);
+  return v + "." + e + "." + s;
 }
 
 /* Run a .gs file with the fakes as its globals. `transform` may rewrite the
@@ -121,4 +167,4 @@ function loadGs(file, globals, transform){
   return api;
 }
 
-module.exports = {makeGas, loadGs};
+module.exports = {makeGas, loadGs, addRegistry, repToken};

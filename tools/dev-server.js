@@ -3,7 +3,7 @@
 // Skillset tab can be driven end to end (rate, Save, correct a past version)
 // without touching Google, the live sheet, or anyone's real ratings.
 //
-//   node tools/dev-server.js   → http://localhost:8822/?rep=r01&tab=skills   a rep's own page
+//   node tools/dev-server.js   → http://localhost:8822/?rep=r01&tab=skills#k=<printed>   a rep's own page
 //                                http://localhost:8822/?tab=skills           the coaches' page
 //                                http://localhost:8822/__hub                 the page inside a stand-in
 //                                                                            for the hub's Performance tab
@@ -35,7 +35,7 @@
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
-const {makeGas, loadGs} = require("../tests/gas-fakes.js");
+const {makeGas, loadGs, addRegistry, repToken} = require("../tests/gas-fakes.js");
 
 const ROOT = path.join(__dirname, "..");
 const PORT = Number(process.env.PORT || 8822);
@@ -81,16 +81,24 @@ function page(){
 page();                                              // fail at startup, not on the first request
 
 /* ── the storage script on fakes ── */
-const gas = makeGas();
+/* dev-only secrets, so the access rules run exactly as deployed: a rep page
+   needs its signed link (printed at start) and the coach page needs the coach
+   key in localStorage (see below). Nothing here is a real key. */
+const DEV_COACH_KEY = "dev-only-coach-key-0123456789";
+const DEV_REP_SECRET = "dev-only-rep-link-secret-0123456789abcdefghijklmnop";
+const gas = makeGas({props:{COACH_KEY:DEV_COACH_KEY, REP_LINK_SECRET:DEV_REP_SECRET}});
+addRegistry(gas, []);                                // every RepID at link version 1, none revoked
+const devToken = id => repToken(DEV_REP_SECRET, id, 1, Math.floor(Date.now() / DAY) + 120);
 const beforeApi2 = src => {
   const a = "var target = String(body.versionId || '').trim();";
   if(!src.includes(a) || !src.includes("api: API, ")) throw new Error("dev-server: API=1 can't find what to take out of SNA-Skills-Sync.gs");
   return src.replace(a, "var target = '';").split("api: API, ").join("");
 };
 const script = loadGs(path.join(ROOT, "SNA-Skills-Sync.gs"), gas.globals, OLD ? beforeApi2 : null);
+const skillsTab = () => [...gas.state.spreadsheets.values()].map(ss => ss.getSheetByName("Skills")).find(Boolean);
 script.setup();
 (function seed(){
-  const sh = [...gas.state.spreadsheets.values()][0].getSheetByName("Skills");
+  const sh = skillsTab();
   const now = Date.now(), iso = t => new Date(t).toISOString();
   const row = (rep, id, daysAgo, self, coach, focus) => [rep, id, iso(now - daysAgo * DAY), iso(now - (daysAgo - 7) * DAY), "Fall 2026",
     JSON.stringify(self), JSON.stringify(coach), JSON.stringify(focus), iso(now - (daysAgo - 1) * DAY), rep === "r01" ? "Quinn Ardent" : "rep"];
@@ -139,7 +147,7 @@ http.createServer((req, res) => {
       if(url.pathname === "/__off") return send(res, 200, "application/json", JSON.stringify({ok:false, error:"off in the dev server"}));
       if(url.pathname === "/__fail"){ failNext = Number(body) || 1; return send(res, 200, "text/plain", "next " + failNext + " skills calls will fail\n"); }
       if(url.pathname === "/__sheet"){
-        const sh = [...gas.state.spreadsheets.values()][0].getSheetByName("Skills");
+        const sh = skillsTab();
         const n = sh.getLastRow();
         return send(res, 200, "application/json", JSON.stringify(n > 1 ? sh.getRange(2, 1, n - 1, 10).getValues() : [], null, 1));
       }
@@ -149,7 +157,7 @@ http.createServer((req, res) => {
           const out = req.method === "POST"
             ? script.doPost({postData:{contents:body}})
             : script.doGet({parameter:Object.fromEntries(url.searchParams)});
-          if(req.method === "POST") console.log("  skills POST", body.slice(0, 220));
+          if(req.method === "POST") console.log("  skills POST", body.replace(/"(key|k)":"[^"]*"/g, '"$1":"…"').slice(0, 220));   // never print a credential, even a dev one
           send(res, 200, "application/json", out.getContent());
         });
       }
@@ -158,7 +166,9 @@ http.createServer((req, res) => {
   });
 }).listen(PORT, () => {
   console.log(`dashboard dev server${OLD ? " (storage script as before API 2)" : ""}`);
-  console.log(`  rep page    http://localhost:${PORT}/?rep=r01&tab=skills`);
-  console.log(`  coach page  http://localhost:${PORT}/?tab=skills`);
+  console.log(`  rep page    http://localhost:${PORT}/?rep=r01&tab=skills#k=${devToken("r01")}`);
+  console.log(`  coach page  http://localhost:${PORT}/?tab=skills   first, in the console: localStorage.setItem("sna_coach_key","${DEV_COACH_KEY}")`);
+  console.log(`  unsigned    http://localhost:${PORT}/?rep=r01&tab=skills   (what an old link sees: refused, said on the page)`);
+  console.log("  (dev-only secrets; the rep token above is printed because it is a dev link, a real one never is)");
   console.log(`  in the hub  http://localhost:${PORT}/__hub`);
 });
