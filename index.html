@@ -1452,32 +1452,57 @@ const CHANNELS = [
   {key:"marketing", label:"Marketing Sales"},
   {key:"bizgift",   label:"Biz Gift / RLT"}
 ];
-const PERIOD = { weeks:17 };  // every campaign runs weeks 1–17
+/*CAMPAIGN_RULE_BEGIN*/
+/* Campaigns: one rule for every SNA system (Alan, 2026-12-24). A campaign starts on the
+   first Tuesday on or after Jan 1 (Spring), Apr 25 (Summer) or Sep 1 (Fall), the mentee
+   contract's words, and a day belongs to the last campaign that has started: Dec 29 2026 –
+   Jan 4 2027 is Fall's week 18 and Spring starts Jan 5. 17 weeks each (Alan, 2026-08-24)
+   unless named in CAMPAIGN_LONG. The same block is in the dashboard and the hub; the Apps
+   Script (SharpNinja-Setup.gs) and the Mac jobs (sna_checkin.py) keep the same rule in the
+   sharpninja repo: change the four together. */
+const CAMPAIGN_LONG={"Fall 2026":18};
+const CAMPAIGN_STARTS=[["Fall",8,1],["Summer",3,25],["Spring",0,1]];   // newest first
+const campaignLength=c=>CAMPAIGN_LONG[String(c).trim()]||17;
+/* the Tuesday a campaign starts, or null when that is not a campaign's name */
+function campaignStartOf(c){
+  const a=String(c).trim().split(" "),s=CAMPAIGN_STARTS.find(x=>x[0]===a[0]);
+  if(!s||!/^\d{4}$/.test(a[1]||""))return null;
+  const d=new Date(+a[1],s[1],s[2]);
+  while(d.getDay()!==2)d.setDate(d.getDate()+1);
+  return d;
+}
+function campaignOn(day){
+  if(isNaN(day))return "";                              // no date, no campaign
+  for(let y=day.getFullYear();;y--)for(const [s] of CAMPAIGN_STARTS)if(campaignStartOf(s+" "+y)<=day)return s+" "+y;
+}
+/*CAMPAIGN_RULE_END*/
+/* how many weeks the campaign on screen runs */
+const PERIOD = { get weeks(){ return campaignLength(SELECTED_CAMPAIGN); } };
 
-/* ── Campaigns: Spring (I) Jan–Apr · Summer (II) May–Aug · Fall (III) Sep–Dec.
+/* ── Campaigns: Spring (I) · Summer (II) · Fall (III), by the rule above.
    Every Weekly row is stamped with its campaign at submit time, so week
    numbers can restart at 1 each campaign without colliding. History is
    kept forever — pick any past campaign from the selector. ── */
 const ROMAN = {Spring:"I", Summer:"II", Fall:"III"};
-const seasonOf = d => d.getMonth()<=3 ? "Spring" : d.getMonth()<=7 ? "Summer" : "Fall";
-const currentCampaign = () => { const d=new Date(); return seasonOf(d)+" "+d.getFullYear(); };
+const currentCampaign = () => campaignOn(new Date());
 /* the NEXT campaign is always plannable ahead of time — history never moves */
-const nextCampaign = () => { const [s,y]=currentCampaign().split(" ");
+const campaignAfter = c => { const [s,y]=String(c).split(" ");
   return s==="Fall"?`Spring ${+y+1}`:(s==="Spring"?`Summer ${y}`:`Fall ${y}`); };
+const nextCampaign = () => campaignAfter(currentCampaign());
 let SELECTED_CAMPAIGN = currentCampaign();
 
 /* ── The campaign being PLANNED is separate from the campaign being WATCHED.
-   During a campaign's final month (Apr · Aug · Dec) everyone is planning the
-   NEXT one, so the planner opens there; the day a campaign ends, the next one
+   During a campaign's final month (Apr · Aug · Dec, and on until the next one
+   starts) everyone is planning the NEXT one, so the planner opens there; the day a campaign ends, the next one
    is simply current, so the planner rolls forward forever on its own.
    The snapshot above (SELECTED_CAMPAIGN) stays on the running campaign —
    that's where this week's check-ins land. History never moves. ── */
 const CAMP_ORDER={Spring:0,Summer:1,Fall:2};
 const campKey=c=>{const a=String(c).split(" ");return (+a[1]||0)*3+(CAMP_ORDER[a[0]]??0);};
-const campaignEnd=c=>{const a=String(c).split(" ");
-  return new Date(+a[1], a[0]==="Spring"?4:a[0]==="Summer"?8:12, 0, 23,59,59);}; // last day of Apr/Aug/Dec
-const campaignEnded=c=>campaignEnd(c)<new Date();
-const planDefaultCampaign=()=>[3,7,11].includes(new Date().getMonth())?nextCampaign():currentCampaign();
+const campaignEnded=c=>campaignKnown(c)&&campaignStartOf(campaignAfter(c))<=new Date();   // over the day the next one starts
+const campaignKnown=c=>!!campaignStartOf(c);
+const planDefaultCampaign=()=>{const n=nextCampaign(),[s,y]=n.split(" ");      // from Dec 1 / Apr 1 / Aug 1, until the next one starts
+  return new Date()>=new Date(+y-(s==="Spring"?1:0),{Spring:11,Summer:3,Fall:7}[s],1)?n:currentCampaign();};
 let PLAN_CAMPAIGN=planDefaultCampaign();
 
 /* one rep's weekly sales inside ANY campaign, straight from the raw rows —
@@ -1485,7 +1510,7 @@ let PLAN_CAMPAIGN=planDefaultCampaign();
 function campaignSales(repId,campaign){
   const cpoCols=["Demos_CPO","SVC_CPO","Event_CPO","Mktg_CPO","BizGift_CPO"];
   const subs=WEEKLY_RAW.filter(w=>String(w.RepID)===String(repId)&&rowCampaign(w)===campaign);
-  return Array.from({length:PERIOD.weeks},(_,i)=>{
+  return Array.from({length:campaignLength(campaign)},(_,i)=>{
     const x=subs.find(w=>+w.Week===i+1); if(!x)return null;
     return cpoCols.reduce((t,c)=>t+(+x[c]||0),0);});
 }
@@ -1653,9 +1678,10 @@ function rowCampaign(w){
   if(w.Campaign)return String(w.Campaign).trim();
   const t=ciParseDate(w.Timestamp);
   if(!t)return currentCampaign();
-  const c=new Date(t.getTime()-6*86400000);
-  return seasonOf(c)+" "+c.getFullYear();
+  return campaignOn(new Date(t.getTime()-6*86400000));
 }
+/* the roster's join week is about the campaign they joined in, and says nothing about a later one */
+const joinedLate=r=>r.joinWeek>1&&(!r.joined||campaignOn(r.joined)===SELECTED_CAMPAIGN);
 function applyCampaign(){
   DATA=mergeSheet(ROSTER_RAW, WEEKLY_RAW.filter(w=>rowCampaign(w)===SELECTED_CAMPAIGN));
 }
@@ -1854,17 +1880,16 @@ function monthNorm(v){
 }
 /*CALL_COUNT_BEGIN*/
 /* A month here is a VECTOR month, the same blocks as the hub's Weekly Check-ins
-   board (campaignMonths and MONTH_SPLIT in the hub's index.html — this is a copy
+   board (campaignMonths in the hub's index.html — this is a copy
    of that rule, so change the two together). Weeks run Tue–Mon and belong to
-   the campaign their Friday falls in; each month of a campaign is four weeks
+   the campaign their Tuesday is in; each month of a campaign is four weeks
    and the last one takes what is left. Fall 2026 is Sep · Wk 1–4, Oct · Wk 5–8
-   (9/29–10/26), Nov · Wk 9–12, Dec · Wk 13–17, so a call on 9/30 is an October
+   (9/29–10/26), Nov · Wk 9–12, Dec · Wk 13–18, so a call on 9/30 is an October
    call (Alan, 2026-10-13). */
 const CALL_SEASON_MONTHS={Spring:["January","February","March","April"],Summer:["May","June","July","August"],Fall:["September","October","November","December"]};
-const CALL_MONTH_SPLIT={17:[4,4,4,5],18:[4,4,4,6]};
 const callDay=(d,n)=>new Date(d.getFullYear(),d.getMonth(),d.getDate()+(n||0));   // local midnight, n days on — never UTC-shifted
 const callWeekOf=d=>callDay(d,-((d.getDay()+5)%7));                               // the Tuesday that opens d's week
-function callWeekCampaign(tue){const f=callDay(tue,3),m=f.getMonth();return (m<=3?"Spring":m<=7?"Summer":"Fall")+" "+f.getFullYear();}
+const callWeekCampaign=tue=>campaignOn(tue);
 /* the Vector month day d falls in: its name, its week numbers (from–to), its
    weeks' Tuesdays, and calKey — the "2026-10" the Calls tab's Month column
    would call it, for the rows that carry nothing better */
@@ -1872,7 +1897,7 @@ function vectorMonthOf(d){
   const tue=callWeekOf(d), camp=callWeekCampaign(tue), [season,year]=camp.split(" ");
   let first=tue; while(callWeekCampaign(callDay(first,-7))===camp)first=callDay(first,-7);
   const weeks=[]; for(let w=first;callWeekCampaign(w)===camp;w=callDay(w,7))weeks.push(w);
-  const names=CALL_SEASON_MONTHS[season], split=CALL_MONTH_SPLIT[weeks.length]||[4,4,4,weeks.length-12];
+  const names=CALL_SEASON_MONTHS[season], split=[4,4,4,weeks.length-12];
   const at=weeks.findIndex(w=>+w===+tue);
   for(let m=0,from=0;m<names.length;m++){
     const n=m===names.length-1?weeks.length-from:Math.max(0,split[m]);
@@ -1976,15 +2001,6 @@ function callRowBits(cs){
 /*CALL_WORDS_END*/
 
 /* ── campaign planner — one math source for Rep card AND Admin board ── */
-function campaignStartDefault(campaign){
-  const [season,year]=campaign.split(" ");
-  const y=+year;
-  // week grids anchor on Tuesdays (matches the team's planner sheet: Summer 2026 = Apr 28)
-  const firstTueOnOrAfter=d=>{while(d.getDay()!==2)d.setDate(d.getDate()+1);return d;};
-  if(season==="Spring")return firstTueOnOrAfter(new Date(y,0,1));
-  if(season==="Summer")return firstTueOnOrAfter(new Date(y,3,25));
-  return firstTueOnOrAfter(new Date(y,8,1));
-}
 /* auto-assumptions from the rep's OWN check-in history (any campaign).
    A section unlocks only after 6+ check-ins that filled it — enough data to trust. */
 const PLAN_MIN_ENTRIES=6;
@@ -2012,10 +2028,10 @@ const pman=x=>{const v=pnum(x);return v&&v>0?v:null;}; // stored 0/blank = "use 
 function plannerFor(r){
   const row=PLANNER_RAW.find(p=>String(p.RepID)===String(r.id)&&String(p.Campaign||"").trim()===PLAN_CAMPAIGN)||null;
   const auto=autoAssumptions(r);
-  // clamp: a planner row saved under the old 18-week campaign must not draw a
-  // longer grid than the campaign actually runs
-  const weeks=Math.min((row&&+row.Weeks)||PERIOD.weeks,PERIOD.weeks);
-  const start=(row&&ciParseDate(row.CampaignStart))||campaignStartDefault(PLAN_CAMPAIGN);
+  // the campaign's own length, never the saved row's: nobody types it, and a row saved
+  // when the campaign was thought longer or shorter must not draw the wrong grid
+  const weeks=campaignLength(PLAN_CAMPAIGN);
+  const start=(row&&ciParseDate(row.CampaignStart))||campaignStartOf(PLAN_CAMPAIGN);
   const manual={dc:pman(row&&row.DemoCompPct),dcl:pman(row&&row.DemoClosePct),dav:pman(row&&row.DemoAvgOrder),
                 sc:pman(row&&row.SvcCompPct),scl:pman(row&&row.SvcClosePct),sav:pman(row&&row.SvcAvgOrder),
                 sh:pman(row&&row.ShiftAvg)};
@@ -2164,23 +2180,22 @@ function renderLeaderboard(target="leaderboard",selId="lb-metric"){
 /*SALES_MONTH_BEGIN*/
 /* The monthly SALES STANDARD (Ben's ask, Alan's numbers, 2026-11-06): The Dojo $4,000
    and The Path $6,000 a month; The Masters has none yet. A month is a Vector month: the
-   campaign's 17 Tue–Mon weeks split 4/4/4/5 (Fall 2026: Sep wk 1–4, Oct 5–8, Nov 9–12,
-   Dec 13–17). A month is judged the Thursday after its last week ends (that week's
+   campaign's Tue–Mon weeks split 4/4/4/the rest (Fall 2026: Sep wk 1–4, Oct 5–8, Nov 9–12,
+   Dec 13–18). A month is judged the Thursday after its last week ends (that week's
    check-ins are due Wednesday), and only for a mentee who was there all month (joined by
    the end of its first week), filed at least one check-in in it, and has a standard.
    The texts that follow a miss (1, 2, 3+ in a row) come from sales_standard.py in the
    sharpninja repo, which keeps this exact rule: change the two together. */
 const SALES_STANDARD={Dojo:4000,Path:6000,Masters:null};
-const SALES_SPLIT=[4,4,4,5], SALES_JUDGE_DAYS=9;
+const SALES_SPLIT=[4,4,4], SALES_JUDGE_DAYS=9;            // the last month takes the weeks that are left
 const SALES_SEASONS=["Spring","Summer","Fall"];
 const SALES_NAMES={Spring:["January","February","March","April"],Summer:["May","June","July","August"],Fall:["September","October","November","December"]};
 const salesTier=t=>{const k=String(t||"").trim().toLowerCase();return k==="dojo"?"Dojo":k==="masters"?"Masters":"Path";};
 const salesDay=(d,n)=>new Date(d.getFullYear(),d.getMonth(),d.getDate()+(n||0));
-function salesStart(c){const [season,y]=c.split(" ");const d=new Date(+y,{Spring:0,Summer:3,Fall:8}[season],{Spring:1,Summer:25,Fall:1}[season]);while(d.getDay()!==2)d.setDate(d.getDate()+1);return d;}
 function salesPrevCampaign(c){const [season,y]=c.split(" "),i=SALES_SEASONS.indexOf(season);return SALES_SEASONS[(i+2)%3]+" "+(i===0?+y-1:+y);}
 function salesMonths(c){
-  const start=salesStart(c),out=[];let from=1;
-  SALES_SPLIT.forEach((n,i)=>{const to=from+n-1,first=salesDay(start,7*(from-1)),last=salesDay(start,7*(to-1));
+  const start=campaignStartOf(c),out=[];let from=1;
+  [...SALES_SPLIT,campaignLength(c)-12].forEach((n,i)=>{const to=from+n-1,first=salesDay(start,7*(from-1)),last=salesDay(start,7*(to-1));
     out.push({campaign:c,name:SALES_NAMES[c.split(" ")[0]][i],idx:i,from,to,first,last,judge:salesDay(last,SALES_JUDGE_DAYS)});from=to+1;});
   return out;
 }
@@ -2204,13 +2219,13 @@ function salesJudge(m,wk,rep,today){
    to the week its timestamp closes (filing opens Monday 18:00), so no sales drop out. rows:
    the Weekly tab; rowCamp(row) -> its campaign; parseTs(v) -> Date or null. */
 const SALES_CPO=["Demos_CPO","SVC_CPO","Event_CPO","Mktg_CPO","BizGift_CPO"];
-function salesTsWeek(c,t){const k=Math.floor((t.getTime()+6*3600e3-salesStart(c).getTime())/(7*864e5));return Math.max(1,Math.min(17,k));}
+function salesTsWeek(c,t){const k=Math.floor((t.getTime()+6*3600e3-campaignStartOf(c).getTime())/(7*864e5));return Math.max(1,Math.min(campaignLength(c),k));}
 function salesWeekly(rows,rid,c,rowCamp,parseTs){
   const mine=rows.filter(w=>String(w.RepID)===String(rid)&&rowCamp(w)===c)
     .map(w=>({t:parseTs(w.Timestamp),wk:Math.floor(+w.Week)||0,v:SALES_CPO.reduce((a,k)=>a+(+String(w[k]??"").replace(/[$,]/g,"")||0),0)}))
     .sort((a,b)=>(a.t?a.t.getTime():0)-(b.t?b.t.getTime():0));
-  const out=Array(17).fill(null),taken=new Set();
-  mine.forEach(x=>{let wk=x.wk;if(!wk||taken.has(wk)){if(!x.t)return;wk=salesTsWeek(c,x.t);}taken.add(wk);out[wk-1]=(out[wk-1]||0)+x.v;});
+  const last=campaignLength(c),out=Array(last).fill(null),taken=new Set();
+  mine.forEach(x=>{let wk=x.wk;if(wk<1||wk>last||taken.has(wk)){if(!x.t)return;wk=salesTsWeek(c,x.t);}taken.add(wk);out[wk-1]=(out[wk-1]||0)+x.v;});
   return out;
 }
 /* months in a row under, ending with m (stops at 3). salesOf(campaign) -> that campaign's weekly array */
@@ -2346,7 +2361,7 @@ function renderRadar(){
     const noPlan=DATA.filter(r=>!t.rows.some(x=>x.rep.id===r.id));
     if(noPlan.length)chips.push({cls:"warn",id:"admin-planner-sec",html:`<b>${noPlan.length}</b> no campaign plan yet`});
     let waiting=0,late=0;
-    DATA.forEach(r=>assignFor(r,currentCampaign()).forEach(x=>{if(x.state==="waiting")waiting++;if(x.state==="late")late++;}));
+    DATA.forEach(r=>assignNow(r).forEach(x=>{if(x.state==="waiting")waiting++;if(x.state==="late")late++;}));
     if(waiting)chips.push({cls:"warn",href:CONFIG.HUB_URL+"#assign",html:`<b>${waiting}</b> assignment${waiting>1?"s":""} waiting on you`});
     if(late)chips.push({cls:"bad",href:CONFIG.HUB_URL+"#assign",html:`<b>${late}</b> assignment${late>1?"s":""} OVERDUE`});
   }
@@ -2538,7 +2553,7 @@ function campaignSummaryHtml(p){
     <tbody>${histRows}</tbody></table></div>`:"");
 }
 /* ── inline edits: recompute instantly, save after 1.2s of quiet ── */
-let PLAN_REP=null,PLAN_TIMER=null,PLAN_AUTO=null,PLAN_WEEKS=PERIOD.weeks,PLAN_START=null,PLAN_ACTUAL=0;
+let PLAN_REP=null,PLAN_TIMER=null,PLAN_AUTO=null,PLAN_WEEKS=campaignLength(PLAN_CAMPAIGN),PLAN_START=null,PLAN_ACTUAL=0;
 function planEdit(){
   $("plan-saved").textContent="typing…";
   planLiveRecalc();
@@ -2673,7 +2688,7 @@ function callCardBits(cs){
 }
 /* ── Fall Appointment Goal Breakdown (mini) ─────────────────────────────────
    The same chain as the standalone tool — goal ÷ avg order = orders,
-   ÷ closing% = demos held, ÷ completion% = demos to BOOK, ÷ 17 weeks —
+   ÷ closing% = demos held, ÷ completion% = demos to BOOK, ÷ the weeks —
    with one addition: expected event sales come off the goal first, because
    event $ doesn't need appointments. Prefills the goal from the Fall planner
    and the ratios from the rep's own stats once the 6-check-in gate opens;
@@ -2719,10 +2734,10 @@ function fbCalc(){
     note.textContent="";return;
   }
   const orders=demoGoal/avg, held=orders/(close/100), booked=held/(comp/100);
-  const perWk=Math.ceil(booked/PERIOD.weeks), heldWk=Math.ceil(held/PERIOD.weeks);
+  const weeks=campaignLength(PLAN_CAMPAIGN), perWk=Math.ceil(booked/weeks), heldWk=Math.ceil(held/weeks);
   out.innerHTML=
     `<div class="kpi"><div class="lab">Book per week</div><div class="val" style="font-size:22px">${perWk}</div>
-       <div class="meta">appointments, every week for ${PERIOD.weeks}</div></div>`+
+       <div class="meta">appointments, every week for ${weeks}</div></div>`+
     `<div class="kpi"><div class="lab">Whole fall</div><div class="val" style="font-size:22px">${Math.ceil(booked).toLocaleString()}</div>
        <div class="meta">appointments booked total</div></div>`+
     `<div class="kpi"><div class="lab">Held per week</div><div class="val" style="font-size:22px">${heldWk}</div>
@@ -2742,6 +2757,14 @@ function assignFor(r,campaign){
   return ASSIGN_RAW.filter(a=>a.AssignmentID&&String(a.Campaign||"").trim()===campaign)
     .map(a=>Object.assign({a},assignState({id:r.id,tier:r.tier},a,OVERRIDE_RAW,SUB_RAW,today)))
     .filter(x=>x.state!=="na");
+}
+/* what is on a mentee's plate today: this campaign's homework, plus last campaign's that is
+   not due until this one has started (a December replay due in January). The due-date texts
+   (sna_checkin.py due_plan) keep the same line. */
+function assignNow(r){
+  const c=currentCampaign(),s=campaignStartOf(c),from=s.getFullYear()+"-"+String(s.getMonth()+1).padStart(2,"0")+"-"+String(s.getDate()).padStart(2,"0");
+  const before=ASSIGN_RAW.map(a=>String(a.Campaign||"").trim()).filter((x,i,all)=>campaignKnown(x)&&campKey(x)<campKey(c)&&all.indexOf(x)===i);
+  return before.flatMap(x=>assignFor(r,x).filter(y=>y.due&&String(y.due)>=from)).concat(assignFor(r,c));
 }
 function assignSort(rows){
   return rows.slice().sort((x,y)=>(ASSIGN_ORDER[x.state]-ASSIGN_ORDER[y.state])
@@ -2790,7 +2813,7 @@ function renderAssignments(r){
   $("as-title").textContent=(MODE==="rep"?"Your ":"")+"Assignments · "+ASSIGN_CAMPAIGN;
   $("as-hint").innerHTML=MODE==="rep"?`your program: The ${esc(tierName(r.tier))}`:`<a href="${CONFIG.HUB_URL}#assign" target="_top" style="text-decoration:none">Review on the hub ↗</a>`;
   $("assign-pills").innerHTML=camps.length>1?camps.map(c=>`<button class="camp-pill ${c===ASSIGN_CAMPAIGN?"on":""}" onclick="ASSIGN_CAMPAIGN='${c}';$('assign-form').dataset.built='';renderAssignments(currentRep())">${esc(c)}</button>`).join(""):"";
-  const rows=assignSort(assignFor(r,ASSIGN_CAMPAIGN));
+  const rows=assignSort(ASSIGN_CAMPAIGN===currentCampaign()?assignNow(r):assignFor(r,ASSIGN_CAMPAIGN));
   const formEl=$("assign-form");
   if(MODE==="rep"){
     const options=rows.filter(x=>x.state!=="approved");
@@ -2838,8 +2861,8 @@ async function assignSubmit(){
   renderAssignments(ME); renderWeekCard(ME);
   const m2=$("as-msg"); if(m2){m2.className="as-msg ok";m2.textContent="Sent ✓ · Alan and Ben have been emailed";}
 }
-/* program week: weeks since the campaign's first Tuesday, clamped 1..17 */
-function campaignWeekNo(){const start=campaignStartDefault(currentCampaign());return Math.max(1,Math.min(PERIOD.weeks,Math.floor((Date.now()-start.getTime())/(7*86400000))+1));}
+/* program week: weeks since the campaign's first Tuesday, kept inside the campaign */
+function campaignWeekNo(){const c=currentCampaign(),start=campaignStartOf(c);return Math.max(1,Math.min(campaignLength(c),Math.floor((Date.now()-start.getTime())/(7*86400000))+1));}
 
 /* ═══════════════ HUB CALENDAR (next group call) ═══════════════ */
 /* maxAge: how stale a cached copy may be. Rep pages keep 10 minutes (forty
@@ -2898,7 +2921,7 @@ function renderWeekCard(r){
   if(filed)rows.push({dot:"good",lab:"Weekly check-in",title:"Last week's check-in is in ✓",sub:"Filed "+filed.toLocaleDateString(undefined,{weekday:"short"})+" "+fmtClock(filed),btns:[]});
   else rows.push({dot:"warn",lab:"Weekly check-in",title:"Last week's check-in isn't in yet",sub:"Your week closed Monday night. Two minutes, due by Wednesday.",btns:[{lab:"Do my check-in ↗",url:CONFIG.WEEKLY_FORM_URL}]});
   // 2 · assignments still open this campaign
-  const open=assignSort(assignFor(r,currentCampaign()).filter(x=>x.state!=="approved"));
+  const open=assignSort(assignNow(r).filter(x=>x.state!=="approved"));
   const urgent=open.some(x=>x.state==="late"||x.state==="revise");
   rows.push({dot:open.length?(urgent?"bad":"warn"):"good",lab:"Assignments · "+(open.length?open.length+" open":"clear"),
     html:open.length
@@ -2944,11 +2967,11 @@ function renderWeekCard(r){
    roll is in (`done`). Once it's in, anyone the call was for who isn't on it
    has missed it and owes the replay — excused included — and `makeup` is that
    replay's AssignmentID. A call counts toward the campaign its Vector week
-   (Tue–Mon) does: the one its Friday falls in, the hub's rule. */
+   (Tue–Mon) does: the one its Tuesday is in, the hub's rule. */
 function hubCallCampaign(iso){
   const [y,m,d]=String(iso).split("-").map(Number);
-  const t=new Date(y,m-1,d); t.setDate(t.getDate()-((t.getDay()+5)%7)+3);   // back to the week's Tuesday, on to its Friday
-  return seasonOf(t)+" "+t.getFullYear();
+  const t=new Date(y,m-1,d); t.setDate(t.getDate()-((t.getDay()+5)%7));   // back to the week's Tuesday
+  return campaignOn(t);
 }
 function groupCallsFor(r,campaign){
   const rolls=(HUB_CAL&&HUB_CAL.attendance)||{}, id=String(r.id), out=[];
@@ -3057,7 +3080,7 @@ function renderRepContext(r){
   if(set(r.manager))chips.push(`<span class="chip">Manager <b>${set(r.manager)}</b></span>`);
   // the roster's free-text goal is deliberately NOT shown here (Alan's call,
   // 2026-08-24) — the planner's Campaign goal is the one number reps see
-  if(r.joinWeek>1)chips.push(`<span class="chip new">Joined week ${r.joinWeek} · partial campaign</span>`);
+  if(joinedLate(r))chips.push(`<span class="chip new">Joined week ${r.joinWeek} · partial campaign</span>`);
   $("rep-context").innerHTML=chips.join("");
 }
 function renderHero(r){
@@ -3087,7 +3110,7 @@ function renderSummary(r){
   if(avg<teamAvg*0.6)warn.push(`Weekly pace (${money(avg)}) well below team average — coaching candidate.`);
   const recent=r.sales.slice(-5,-1).filter(x=>x!=null);
   if(recent.length>=3&&sum(recent)/recent.length<avg*0.7)warn.push(`Recent weeks trending below their own average.`);
-  if(r.joinWeek>1)warn.push(`Mid-campaign joiner (week ${r.joinWeek}) — totals not comparable to full-campaign reps.`);
+  if(joinedLate(r))warn.push(`Mid-campaign joiner (week ${r.joinWeek}) — totals not comparable to full-campaign reps.`);
   $("sum-good").innerHTML=good.length?good.slice(0,4).map(t=>`<div class="sum-item"><span class="pip good"></span><span>${t}</span></div>`).join(""):`<div class="sum-empty">No standout strengths flagged this period.</div>`;
   $("sum-warn").innerHTML=warn.length?warn.slice(0,3).map(t=>`<div class="sum-item"><span class="pip warn"></span><span>${t}</span></div>`).join(""):`<div class="sum-empty">Nothing flagged — steady.</div>`;
 }

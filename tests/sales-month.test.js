@@ -12,11 +12,12 @@ const path = require("path");
 const src = fs.readFileSync(path.join(__dirname, "..", "index.html"), "utf8");
 const m = src.match(/\/\*SALES_MONTH_BEGIN\*\/([\s\S]*?)\/\*SALES_MONTH_END\*\//);
 if(!m){ console.error("FAIL: no SALES_MONTH block in index.html"); process.exit(1); }
-const S = new Function(m[1] + ";return {SALES_STANDARD, salesMonths, salesMonthBefore, salesJudge, salesStreak, salesWeekly};")();
+const rule = src.match(/\/\*CAMPAIGN_RULE_BEGIN\*\/([\s\S]*?)\/\*CAMPAIGN_RULE_END\*\//)[1];
+const S = new Function(rule + m[1] + ";return {SALES_STANDARD, salesMonths, salesMonthBefore, salesJudge, salesStreak, salesWeekly};")();
 
 const D = (y, mo, d) => new Date(y, mo - 1, d);
 const ymd = d => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
-const wk = obj => Array.from({length: 17}, (_, i) => obj[i + 1] === undefined ? null : obj[i + 1]);
+const wk = obj => Array.from({length: 18}, (_, i) => obj[i + 1] === undefined ? null : obj[i + 1]);
 const LATER = D(2026, 11, 6);
 const path_ = (joined) => ({tier: "Path", joined: joined || D(2026, 7, 1)});
 let n = 0;
@@ -24,7 +25,8 @@ const eq = (got, want, what) => { n++; assert.deepStrictEqual(got, want, what); 
 
 // the calendar
 const fall = S.salesMonths("Fall 2026");
-eq(fall.map(x => [x.name, x.from, x.to]), [["September", 1, 4], ["October", 5, 8], ["November", 9, 12], ["December", 13, 17]], "Vector months");
+eq(fall.map(x => [x.name, x.from, x.to]), [["September", 1, 4], ["October", 5, 8], ["November", 9, 12], ["December", 13, 18]], "Vector months");
+eq([ymd(fall[3].judge), ymd(S.salesMonths("Spring 2027")[0].first)], ["2027-01-07", "2027-01-05"], "December takes week 18 (12/29-1/4); Spring starts 1/5");
 eq(ymd(fall[1].first), "2026-09-29", "October starts 9/29 (a 9/30 call is October's)");
 eq(ymd(fall[2].judge), "2026-11-26", "November is judged the Thursday after it ends");
 eq(S.salesMonthBefore(fall[0]).campaign + " " + S.salesMonthBefore(fall[0]).name, "Summer 2026 August", "September's month before is August");
