@@ -2056,8 +2056,9 @@ function plannerFor(r){
       || campaignSales(r.id,PLAN_CAMPAIGN);
   const weeksArr=Array.from({length:weeks},(_,i)=>{
     const plan=weekly[i+1]||weekly[String(i+1)]||null;
-    const ws=new Date(start.getTime()+i*7*86400000);
-    const we=new Date(ws.getTime()+6*86400000+86399000);
+    // calendar days: 24-hour steps slip an hour in November wherever clocks change, and print the day before
+    const ws=new Date(start.getFullYear(),start.getMonth(),start.getDate()+i*7);
+    const we=new Date(start.getFullYear(),start.getMonth(),start.getDate()+i*7+6,23,59,59);
     return {wk:i+1,ws,we,plan:plan||{},exp:expWk(plan),actual:planSales[i]??null,
       past:we<now,current:ws<=now&&now<=we};
   });
@@ -2216,7 +2217,8 @@ function salesJudge(m,wk,rep,today){
 /* One mentee's weekly sales for one campaign, counting EVERY check-in (index 0 = week 1, null =
    none). Mentees pick the week number themselves and sometimes pick one twice (in Fall 2026 a
    "Week 3" came in on 9/22 and another on 9/29, really week 4): a row whose week is already taken goes
-   to the week its timestamp closes (filing opens Monday 18:00), so no sales drop out. rows:
+   to the week its timestamp closes (filing opens Monday 18:00), so no sales drop out. So does a
+   "1" filed once the campaign's last week has closed: it means that last week. rows:
    the Weekly tab; rowCamp(row) -> its campaign; parseTs(v) -> Date or null. */
 const SALES_CPO=["Demos_CPO","SVC_CPO","Event_CPO","Mktg_CPO","BizGift_CPO"];
 function salesTsWeek(c,t){const k=Math.floor((t.getTime()+6*3600e3-campaignStartOf(c).getTime())/(7*864e5));return Math.max(1,Math.min(campaignLength(c),k));}
@@ -2225,7 +2227,7 @@ function salesWeekly(rows,rid,c,rowCamp,parseTs){
     .map(w=>({t:parseTs(w.Timestamp),wk:Math.floor(+w.Week)||0,v:SALES_CPO.reduce((a,k)=>a+(+String(w[k]??"").replace(/[$,]/g,"")||0),0)}))
     .sort((a,b)=>(a.t?a.t.getTime():0)-(b.t?b.t.getTime():0));
   const last=campaignLength(c),out=Array(last).fill(null),taken=new Set();
-  mine.forEach(x=>{let wk=x.wk;if(wk<1||wk>last||taken.has(wk)){if(!x.t)return;wk=salesTsWeek(c,x.t);}taken.add(wk);out[wk-1]=(out[wk-1]||0)+x.v;});
+  mine.forEach(x=>{let wk=x.wk;if(wk<1||wk>last||taken.has(wk)||(wk===1&&x.t&&salesTsWeek(c,x.t)===last)){if(!x.t)return;wk=salesTsWeek(c,x.t);}taken.add(wk);out[wk-1]=(out[wk-1]||0)+x.v;});
   return out;
 }
 /* months in a row under, ending with m (stops at 3). salesOf(campaign) -> that campaign's weekly array */
@@ -2758,12 +2760,12 @@ function assignFor(r,campaign){
     .map(a=>Object.assign({a},assignState({id:r.id,tier:r.tier},a,OVERRIDE_RAW,SUB_RAW,today)))
     .filter(x=>x.state!=="na");
 }
-/* what is on a mentee's plate today: this campaign's homework, plus last campaign's that is
-   not due until this one has started (a December replay due in January). The due-date texts
-   (sna_checkin.py due_plan) keep the same line. */
+/* what is on a mentee's plate today: this campaign's homework, plus any other campaign's that is
+   due once this one has started (a December replay due in January; Spring homework posted before
+   Spring starts). The due-date texts (sna_checkin.py due_plan) keep the same line. */
 function assignNow(r){
   const c=currentCampaign(),s=campaignStartOf(c),from=s.getFullYear()+"-"+String(s.getMonth()+1).padStart(2,"0")+"-"+String(s.getDate()).padStart(2,"0");
-  const before=ASSIGN_RAW.map(a=>String(a.Campaign||"").trim()).filter((x,i,all)=>campaignKnown(x)&&campKey(x)<campKey(c)&&all.indexOf(x)===i);
+  const before=ASSIGN_RAW.map(a=>String(a.Campaign||"").trim()).filter((x,i,all)=>campaignKnown(x)&&x!==c&&all.indexOf(x)===i);
   return before.flatMap(x=>assignFor(r,x).filter(y=>y.due&&String(y.due)>=from)).concat(assignFor(r,c));
 }
 function assignSort(rows){

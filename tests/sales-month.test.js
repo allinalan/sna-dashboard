@@ -60,4 +60,10 @@ eq(wkD.slice(0, 5), [200, 400, 30, 700, null], "a week picked twice lands on the
 eq(S.salesJudge(fall[0], wkD, {tier: "Dojo"}, LATER).sales, 1330, "so September keeps all $1,330");
 eq(S.salesWeekly([row(7, new Date(2026, 9, 21, 10, 4), ""), row(7, new Date(2026, 9, 28, 10, 6), "500")], "r9", "Fall 2026", w => w.Campaign, v => v)[7], 500, "a second week 7 filed the next Tuesday is week 8");
 
+
+// a "1" filed once the campaign's last week has closed means that last week (Sep 1-2, 2026: six mentees); in time it is week 1
+const turn = (c, wk, at) => S.salesWeekly([{RepID: "r9", Week: wk, Campaign: c, Timestamp: at, Demos_CPO: "500"}], "r9", c, w => w.Campaign, v => v).findIndex(v => v !== null) + 1;
+eq([turn("Fall 2026", "1", D(2027, 1, 5)), turn("Fall 2026", "1", D(2026, 12, 29)), turn("Fall 2026", "1", D(2026, 9, 8))], [18, 1, 1], "a 1 at the turn of the year is December's week 18");
+eq(turn("Summer 2026", "1", D(2026, 9, 1)), 17, "and Summer's last week");
+
 console.log("all " + n + " passed");
