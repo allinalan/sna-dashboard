@@ -234,6 +234,7 @@
   .section{margin-top:46px}
   .section-head{display:flex;align-items:baseline;justify-content:space-between;border-bottom:2px solid var(--ink);padding-bottom:11px;margin-bottom:18px;gap:8px 16px;flex-wrap:wrap}
   .section-head h2{font-family:var(--serif);font-size:22px;font-weight:600;letter-spacing:-.015em}
+  .section-head h3{font-family:var(--serif);font-size:17px;font-weight:600;letter-spacing:-.01em}   /* a sub-part of a section (the funnel under Sales by Channel) */
   .hint{font-size:12px;color:var(--ink-soft);letter-spacing:0}
   .section-head .hint{margin-left:auto}
   .section-head select{margin-left:auto}
@@ -1170,10 +1171,8 @@
     <div class="section rds">
       <div class="section-head"><h2 class="serif">Sales by Channel</h2><span class="hint">where your sales come from — orders · sales · avg order</span></div>
       <div id="channels"></div>
-    </div>
-
-    <div class="section rds">
-      <div class="section-head"><h2 class="serif">Channel Diagnostics</h2><span class="hint">your funnel, rate by rate — computed from your check-ins, never typed</span></div>
+      <!-- Channel Diagnostics lives here, under the same numbers it explains (one section since 2026-12-12) -->
+      <div class="section-head" style="margin-top:18px"><h3 class="serif">Your funnel, rate by rate</h3><span class="hint">computed from your check-ins, never typed</span></div>
       <div class="heat-scroll"><table class="ctable" id="diagnostics"></table></div>
     </div>
 
@@ -1340,6 +1339,7 @@ const CONFIG = {
   HUB_SYNC_URL: "https://script.google.com/macros/s/AKfycbyw7ngyqNuO9AHQnCeb1paTfoDRWX1sTkJMlhC2zB9BKDuo_O-SF9XWke2e1QiA_Y9A/exec", // the hub's feed: GET = public calendar; POST read with a coach key or signed link adds the marks
   CALENDLY_URL: "https://calendly.com/sharp-ninja-academy",
   DYL_URL: "https://allinalan.github.io/sna-design-your-life/",  // Design Your Life worksheet — answers stay on the rep's own device
+  PROMO_URL: "https://allinalan.github.io/sna-sale-promo/",       // Sale Promo Planner — also saved on the rep's own device
   SURVEY_FORM_URL: "https://docs.google.com/forms/d/e/1FAIpQLSedU7b3dOX6JQs8fcRJbqB5q3dmbEc9fSoUm-rmpK9484R4cQ/viewform",
   WEBAPP_URL: "https://script.google.com/macros/s/AKfycbyNFDkgEAUT5IDNw4wvCHLQZoe70XxVwgAZmG8bNTmlkY8t0d-wL2eKa53kgke2AOCHPQ/exec",
   REFRESH_MS: 60000,
@@ -2952,8 +2952,9 @@ function renderWeekCard(r){
   // 5 · next group call from the hub calendar
   const nc=nextGroupCall(r);
   if(nc)rows.push({dot:"brass",lab:"Next group call",title:`${nc.when} · ${nc.topic}`,sub:[nc.presenter?"with "+nc.presenter:"",nc.extra?`${nc.extra} more call${nc.extra>1?"s":""} that week`:""].filter(Boolean).join(" · "),btns:[]});
-  // 6 · Design Your Life — a standing tool, no status: its answers live on the rep's device, never reach us
-  rows.push({dot:"brass",lab:"Plan your hours",title:"Does your week fit?",sub:"Budget your hours, your floors and your Power Hour.",btns:[{lab:"Design your week ↗",url:CONFIG.DYL_URL,ghost:true}]});   // ghost: always there, never urgent
+  // 6 · the two worksheets — standing tools, no status: their answers live on the rep's device, never reach us.
+  //     Here so a mentee needs one link, not three (2026-12-12).
+  rows.push({dot:"brass",lab:"Your worksheets",title:"Plan your week, plan your next promo",sub:"Budget your hours and Power Hour, or map out a sale promo. Both save on your phone only.",btns:[{lab:"Design your week ↗",url:CONFIG.DYL_URL,ghost:true},{lab:"Plan a sale promo ↗",url:CONFIG.PROMO_URL,ghost:true}]});   // ghost: always there, never urgent
   let lead=false;    // the hub's rule: at most one primary on the page, and it's the first thing to do
   const cls=(b,i)=>{if(i||b.ghost)return " ghost"; if(lead)return ""; lead=true; return " primary";};
   $("week-card").innerHTML=`<div class="wk-card">
