@@ -448,7 +448,8 @@ the calendar and the check-in board). Only rolls that are in count.
 
 The counting matches the hub: calls they were on, out of the calls that were for
 them, with excused calls left out. Replays never count as being on a call. A call
-belongs to the campaign its Vector week's Friday falls in.
+belongs to the campaign its Vector week's Tuesday is in (`CAMPAIGN_RULE` in `index.html`, the one rule
+every SNA system shares: never pick a campaign by the month).
 
 ---
 

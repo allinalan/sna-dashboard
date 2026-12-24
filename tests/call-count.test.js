@@ -13,12 +13,14 @@ const src = fs.readFileSync(path.join(__dirname, "..", "index.html"), "utf8");
 const m = src.match(/\/\*CALL_COUNT_BEGIN\*\/([\s\S]*?)\/\*CALL_COUNT_END\*\//);
 if(!m){ console.error("FAIL: no CALL_COUNT block in index.html"); process.exit(1); }
 
+const rule = src.match(/\/\*CAMPAIGN_RULE_BEGIN\*\/([\s\S]*?)\/\*CAMPAIGN_RULE_END\*\//)[1];
+
 /* the block reads four things off the page: the Calls and CallSurvey tabs, the
    hub's check-in board, and what a program owes. Dates here are already Dates,
    so the page's sheet-date parser is a pass-through. */
 function page(calls, board, surveys){
   return new Function("CALLS_RAW", "SURVEY_RAW", "HUB_CAL", "callsRequired", "ciParseDate", "monthNorm",
-    m[1] + "\n;return {vectorMonthOf, callTally, hubSquares, callState};")(
+    rule + m[1] + "\n;return {vectorMonthOf, callTally, hubSquares, callState};")(
     calls || [], surveys || [], board === null ? null : {checkins: board || {}},     // null: the hub's feed never arrived
     r => ({Dojo:0, Path:1, Masters:2})[r.tier], v => v instanceof Date ? v : null, v => String(v || "").trim());
 }
@@ -31,7 +33,7 @@ const read = (pg, r, now) => { const c = pg.callState(r, now); return [c.complet
 const iso = d => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
 
 const cases = [
-  ["Fall 2026 is Sep Wk 1-4, Oct Wk 5-8, Nov Wk 9-12, Dec Wk 13-17, the hub board's months", () => {
+  ["Fall 2026 is Sep Wk 1-4, Oct Wk 5-8, Nov Wk 9-12, Dec Wk 13-18, the hub board's months", () => {
     const {vectorMonthOf} = page();
     const span = d => { const v = vectorMonthOf(d); return [v.campaign, v.name, v.from, v.to, iso(v.weeks[0]), iso(v.weeks[v.weeks.length - 1]), v.calKey]; };
     assert.deepStrictEqual(span(at(9, 1)),   ["Fall 2026", "September", 1, 4, "2026-09-01", "2026-09-22", "2026-09"]);
@@ -39,9 +41,10 @@ const cases = [
     assert.deepStrictEqual(span(at(9, 30)),  ["Fall 2026", "October", 5, 8, "2026-09-29", "2026-10-20", "2026-10"]);      // 9/30 is October
     assert.deepStrictEqual(span(at(10, 26)), ["Fall 2026", "October", 5, 8, "2026-09-29", "2026-10-20", "2026-10"]);      // a Monday closes its week
     assert.deepStrictEqual(span(at(10, 27)), ["Fall 2026", "November", 9, 12, "2026-10-27", "2026-11-17", "2026-11"]);    // Wk 9, though its Friday is 10/30
-    assert.deepStrictEqual(span(at(11, 24)), ["Fall 2026", "December", 13, 17, "2026-11-24", "2026-12-22", "2026-12"]);   // Wk 13, though it starts in November
-    assert.deepStrictEqual(span(at(12, 28)), ["Fall 2026", "December", 13, 17, "2026-11-24", "2026-12-22", "2026-12"]);
-    assert.deepStrictEqual(span(at(12, 29)), ["Spring 2027", "January", 1, 4, "2026-12-29", "2027-01-19", "2027-01"]);    // its Friday is 1/1
+    assert.deepStrictEqual(span(at(11, 24)), ["Fall 2026", "December", 13, 18, "2026-11-24", "2026-12-29", "2026-12"]);   // Wk 13, though it starts in November
+    assert.deepStrictEqual(span(at(12, 28)), ["Fall 2026", "December", 13, 18, "2026-11-24", "2026-12-29", "2026-12"]);
+    assert.deepStrictEqual(span(new Date(2027, 0, 4)), ["Fall 2026", "December", 13, 18, "2026-11-24", "2026-12-29", "2026-12"]);    // Fall's week 18 (Alan, 2026-12-24)
+    assert.deepStrictEqual(span(new Date(2027, 0, 5)), ["Spring 2027", "January", 1, 4, "2027-01-05", "2027-01-26", "2027-01"]);
   }],
 
   ["a Calendly call on 9/30 is an October call, whatever the Month column says", () => {
@@ -117,8 +120,8 @@ const cases = [
     assert.strictEqual(none.callState(PATH, at(10, 20)).overdue, true);              // Tuesday, Wk 8 of 5-8
     assert.strictEqual(none.callState(PATH, at(10, 21)).overdue, true);              // the 21st was the old calendar cutoff
     assert.strictEqual(none.callState(PATH, at(10, 27)).overdue, false);             // November, Wk 9: a fresh month
-    assert.strictEqual(none.callState(PATH, at(12, 21)).overdue, false);             // December has five weeks…
-    assert.strictEqual(none.callState(PATH, at(12, 22)).overdue, true);              // …so it's Wk 17 that flags
+    assert.strictEqual(none.callState(PATH, at(12, 28)).overdue, false);             // December has six weeks…
+    assert.strictEqual(none.callState(PATH, at(12, 29)).overdue, true);              // …so it's Wk 18 that flags
     assert.strictEqual(done.callState(PATH, at(10, 22)).overdue, false);
     assert.strictEqual(done.callState({id:"r42", tier:"Masters"}, at(10, 22)).overdue, true);   // 1 of 2 in the last week
   }],
